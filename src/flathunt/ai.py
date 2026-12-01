@@ -133,10 +133,12 @@ ASSESS_SCHEMA = {
         "bathroom": {"type": "number"},
         "size_sqm_from_floorplan": {"type": ["number", "null"]},
         "floor_from_floorplan": {"type": ["string", "null"]},
+        "size_sqm_estimate": {"type": ["number", "null"],
+                              "description": "if no floor plan figure: your estimate of total internal area from the photos and rooms"},
         "aspect": {"type": ["string", "null"], "description": "e.g. 'rear facing', 'street facing', 'dual aspect'"},
         "notes": {"type": "string", "description": "two short sentences a tenant would care about"},
     },
-    "required": ["quality", "light", "kitchen", "bathroom", "size_sqm_from_floorplan", "floor_from_floorplan", "aspect", "notes"],
+    "required": ["quality", "light", "kitchen", "bathroom", "size_sqm_from_floorplan", "floor_from_floorplan", "size_sqm_estimate", "aspect", "notes"],
     "additionalProperties": False,
 }
 
@@ -153,7 +155,9 @@ def assess_media(conn: sqlite3.Connection, photo_urls: list[str], floorplan_urls
         "These are marketing photos (and possibly a floor plan) of a London rental flat. Score finish quality, light, "
         "kitchen and bathroom from 0 to 10, where 5 is an average well-kept central London rental and 9 is a fresh "
         "high-specification refurbishment. Marketing photos flatter, so be conservative. If a floor plan is shown, "
-        "give the total internal area it states in square metres (null if not stated) and the floor it is on."
+        "give the total internal area it states in square metres (null if not stated) and the floor it is on. "
+        "If there is no stated area, estimate the total internal area in square metres from the photos and the "
+        "number and size of rooms; be conservative."
     )})
     return _call(conn, SONNET, "assess_media", content, ASSESS_SCHEMA, 800, 9000)
 

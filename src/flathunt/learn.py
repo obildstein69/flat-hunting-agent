@@ -1,4 +1,8 @@
-"""Learning from your feedback ("Enquire" = interested, "Not for us").
+"""Learning from your feedback ("Not for us", with the reason you pick).
+
+Each reason moves the weight of the matching part of the rating up a step
+(for example "Too small" makes size count for more), then every flat is
+re-rated so the change shows at once.
 
 After every 5 new feedback items the seven criterion weights are nudged
 towards the criteria that separate flats you liked from flats you rejected.
@@ -55,3 +59,37 @@ def retrain(conn: sqlite3.Connection, min_new: int = 5) -> dict[str, float] | No
 def reset(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM meta WHERE key IN ('weights', 'weights_feedback_count')")
     conn.commit()
+
+
+# "Not for us" reasons: what you tap, and which part of the rating it strengthens
+REASONS = {
+    "price": ("Too expensive", "value"),
+    "size": ("Too small", "size"),
+    "location": ("Wrong spot", "location"),
+    "condition": ("Looks tired", "quality"),
+    "noise": ("Too noisy", "quietness"),
+    "floor": ("Wrong floor or no lift", "extras"),
+    "landlord": ("Landlord", "landlord"),
+    "other": ("Something else", None),
+}
+
+
+def learn_from_reason(conn: sqlite3.Connection, pid: int, reason: str) -> str | None:
+    """Store why a flat was rejected and strengthen that criterion. Returns the criterion moved."""
+    label, crit = REASONS.get(reason, ("Something else", None))
+    conn.execute("UPDATE feedback SET reason = ? WHERE id = (SELECT MAX(id) FROM feedback WHERE property_id = ? AND label = 'not_for_us')",
+                 (reason, pid))
+    if crit is None:
+        conn.commit()
+        return None
+    w = load_weights(conn)
+    w[crit] = min(MAX_W, w[crit] + STEP)
+    total = sum(w.values())
+    w = {k: round(v / total, 4) for k, v in w.items()}
+    history = conn.execute("SELECT value FROM meta WHERE key = 'weights_history'").fetchone()
+    hist = json.loads(history["value"]) if history else []
+    hist.append({"at": utcnow(), "weights": w, "reason": reason, "property_id": pid})
+    for key, value in (("weights", dumps(w)), ("weights_history", dumps(hist[-50:]))):
+        conn.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+    conn.commit()
+    return crit

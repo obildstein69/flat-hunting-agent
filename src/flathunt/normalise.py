@@ -13,7 +13,7 @@ from dateutil import parser as dateparser
 WEEKS_PER_MONTH = 52 / 12
 SQFT_PER_SQM = 10.7639
 
-_NUM = r"(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)"
+_NUM = r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
 
 POSTCODE_RE = re.compile(
     r"\b((?:[A-Z]{1,2}\d[A-Z\d]?|[A-Z]{1,2}\d{1,2})) ?(\d[A-Z]{2})\b", re.I
@@ -30,24 +30,39 @@ def to_number(text: str | float | int | None) -> float | None:
     return float(m.group(1).replace(",", "")) if m else None
 
 
+_MONTHLY = r"pcm|p\.c\.m|per calendar month|per month|a month|monthly|p/m|/\s*month|/\s*mth|/\s*m\b|pm\b"
+_WEEKLY = r"pw|p\.w|p/w|per week|a week|weekly|per wk|/\s*week|/\s*wk|/\s*w\b"
+_PRICE_RX = re.compile(r"£\s*" + _NUM + r"\s*(?:\+\s*\w+\s*)?(" + _MONTHLY + "|" + _WEEKLY + r")?")
+
+
 def parse_price(text: str) -> tuple[float | None, float | None]:
     """Return (rent_pcm, rent_pw) from a price string like '£925 per week'.
 
     When only one period is stated, the other is derived with pw x 52 / 12.
+    The period can follow the price ('£925 pw') or come just before it
+    ('Weekly rent: £925'). With no period at all, figures under £1,500 are
+    taken as weekly (central London lets above that are quoted monthly).
     """
     if not text:
         return None, None
-    t = text.replace(" ", " ").lower()
-    m = re.search(r"£\s*" + _NUM + r"\s*(?:\+\s*\w+\s*)?(pcm|p\.c\.m|per calendar month|per month|a month|/\s*month|/\s*m\b|pm\b|pw|p\.w|per week|a week|/\s*week|/\s*wk|/\s*w\b)?", t)
-    if not m:
+    t = text.replace("\u00a0", " ").lower()
+    matches = list(_PRICE_RX.finditer(t))
+    if not matches:
         return None, None
+    # Prefer the first price that states its period
+    m = next((x for x in matches if x.group(2)), matches[0])
     value = float(m.group(1).replace(",", ""))
-    period = (m.group(2) or "").replace(" ", "")
-    weekly = period.startswith(("pw", "p.w", "perweek", "aweek", "/week", "/wk", "/w"))
-    if not period:
-        # No period given. Central London lets above ~£1,500 are quoted monthly;
-        # lower figures are almost always weekly.
-        weekly = value < 1500
+    period = re.sub(r"\s+", " ", m.group(2) or "")
+    if period:
+        weekly = re.fullmatch(_WEEKLY, period) is not None
+    else:
+        before = t[max(0, m.start() - 30):m.start()]
+        if re.search(r"week|\bpw\b", before) and "month" not in before:
+            weekly = True
+        elif re.search(r"month|\bpcm\b", before):
+            weekly = False
+        else:
+            weekly = value < 1500
     if weekly:
         return round(value * WEEKS_PER_MONTH, 2), value
     return value, round(value / WEEKS_PER_MONTH, 2)

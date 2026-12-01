@@ -157,6 +157,14 @@ def parse_detail(html: str, url: str, source_id: str, external_id: str) -> Listi
                 emails.append(addr.lower())
     if emails:
         c.raw["agent_emails"] = emails[:3]
+    phones = []
+    for a in soup.find_all("a", href=True):
+        if a["href"].lower().startswith("tel:"):
+            num = re.sub(r"[^\d+]", "", a["href"][4:])
+            if 10 <= len(num.lstrip("+")) <= 13 and num not in phones:
+                phones.append(num)
+    if phones:
+        c.raw["agent_phones"] = phones[:3]
 
     text = clean_text(soup)
     # Focus on the text from the heading onwards; listing pages often show

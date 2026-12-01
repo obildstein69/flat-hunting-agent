@@ -1,4 +1,5 @@
-# Lettings contacts by organisation, used when a listing page shows no email.
+# Lettings contacts by organisation, used when a listing page shows no email or mobile.
+# Either an email, or {email: ..., whatsapp: "07..."} to make Enquire open WhatsApp.
 # Taken from the organisations' own public pages; check before first use.
 agents:
   Greater London Properties: megan@glp.co.uk        # Bedford Estates appointed agent (bedfordestates.com)

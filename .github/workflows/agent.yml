@@ -25,6 +25,8 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -q -e '.[ai,calendar]'
+      - name: Install free floor plan readers (OCR)
+        run: sudo apt-get install -y -qq --no-install-recommends tesseract-ocr poppler-utils > /dev/null
 
       - name: Restore state
         env:

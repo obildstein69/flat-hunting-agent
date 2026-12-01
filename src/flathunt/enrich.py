@@ -79,6 +79,9 @@ def enrich(conn: sqlite3.Connection, property_ids: list[int], prelim_scores: dic
                     facts["ai_aspect"] = out.get("aspect")
                     if out.get("size_sqm_from_floorplan") and facts.get("size_sqm_evidence") != "stated":
                         facts["size_sqm"], facts["size_sqm_evidence"] = out["size_sqm_from_floorplan"], INFERRED
+                        facts["size_source"] = "floor plan"
+                    elif out.get("size_sqm_estimate") and facts.get("size_sqm") is None:
+                        facts["size_sqm"], facts["size_sqm_evidence"] = out["size_sqm_estimate"], ESTIMATED
                     if out.get("floor_from_floorplan") and facts.get("floor") is None:
                         facts["floor"] = parse_floor(f"{out['floor_from_floorplan']} floor") or out["floor_from_floorplan"]
                         facts["floor_evidence"] = INFERRED

@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import make_msgid, parseaddr
 from typing import Any
+from urllib.parse import quote
 
 
 from .config import Settings
@@ -54,11 +55,100 @@ def agent_contact(conn: sqlite3.Connection, settings: Settings, pid: int) -> tup
         if not name and r["organisation_id"]:
             org = conn.execute("SELECT name FROM organisations WHERE id = ?", (r["organisation_id"],)).fetchone()
             name = org["name"] if org else None
-        if name and agents_cfg.get(name):
-            return agents_cfg[name], name, r["url"]
+        entry = agents_cfg.get(name) if name else None
+        email_ = entry.get("email") if isinstance(entry, dict) else entry
+        if email_:
+            return email_, name, r["url"]
     if rows:
         return None, rows[0]["agent_name"], rows[0]["url"]
     return None, None, None
+
+
+def _agents_cfg(settings: Settings) -> dict[str, Any]:
+    if not (settings.config_dir / "agents.yaml").exists():
+        return {}
+    return settings.yaml("agents.yaml").get("agents") or {}
+
+
+def _uk_mobile(num: str) -> str | None:
+    """'07700 900123' or '+44 7700 900123' as '447700900123'; None for landlines (not on WhatsApp)."""
+    d = re.sub(r"\D", "", num or "")
+    if d.startswith("0044"):
+        d = d[2:]
+    if d.startswith("07") and len(d) == 11:
+        d = "44" + d[1:]
+    return d if d.startswith("447") and len(d) == 12 else None
+
+
+def contact_channels(conn: sqlite3.Connection, settings: Settings, pid: int) -> dict[str, Any]:
+    """Best ways to reach whoever lets this flat: WhatsApp number, email, agent name, listing url."""
+    cfg = _agents_cfg(settings)
+    out: dict[str, Any] = {"whatsapp": None, "email": None, "agent": None, "url": None}
+    rows = conn.execute(
+        """SELECT l.id, l.url, l.agent_name, l.channel, s.organisation_id FROM listings l JOIN sources s ON s.id = l.source_id
+           WHERE l.property_id = ? AND l.status != 'removed' ORDER BY CASE l.channel WHEN 'website' THEN 0 ELSE 1 END, l.first_seen_at""",
+        (pid,),
+    ).fetchall()
+    for r in rows:
+        out["url"] = out["url"] or r["url"]
+        snap = conn.execute("SELECT data FROM listing_snapshots WHERE listing_id = ? ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
+        raw = json.loads(snap["data"]).get("raw", {}) if snap else {}
+        name = r["agent_name"]
+        if not name and r["organisation_id"]:
+            org = conn.execute("SELECT name FROM organisations WHERE id = ?", (r["organisation_id"],)).fetchone()
+            name = org["name"] if org else None
+        out["agent"] = out["agent"] or name
+        entry = cfg.get(name) if name else None
+        if isinstance(entry, str):
+            entry = {"email": entry}
+        entry = entry or {}
+        for num in [entry.get("whatsapp") or ""] + list(raw.get("agent_phones") or []):
+            out["whatsapp"] = out["whatsapp"] or _uk_mobile(num)
+        out["email"] = out["email"] or next(iter(raw.get("agent_emails") or []), None) or entry.get("email") or None
+    return out
+
+
+def pitch(conn: sqlite3.Connection, settings: Settings, pid: int, short: bool = False) -> tuple[str, str]:
+    """(subject, message) asking for a viewing soon, presenting you at your best."""
+    prof = _profile(settings)
+    p = conn.execute("SELECT * FROM properties WHERE id = ?", (pid,)).fetchone()
+    facts = json.loads(p["facts"] or "{}")
+    addr = (p["address"] or facts.get("address") or "the flat").split(",")[0].strip()
+    beds = facts.get("bedrooms")
+    rent = facts.get("rent_pcm")
+    what = f"the {beds}-bedroom flat on {addr}" if beds else f"the flat on {addr}"
+    if rent:
+        what += f" (£{rent:,.0f} pcm)"
+    first = (prof.get("sender_name") or "").split()[0] if prof.get("sender_name") else ""
+    summary = " ".join((prof.get("summary") or "").split())
+    move_in = prof.get("move_in") or "soon"
+    body = (
+        f"Hello, I've just seen {what} and it looks like exactly what we're looking for. "
+        "Could we arrange a viewing in the next few days? We're flexible, including early evenings and Saturday mornings.\n\n"
+        f"A little about us: {summary}\n\n"
+        f"We're looking to move in {move_in}. Thank you, and I look forward to hearing from you.\n\n"
+        f"{first or prof.get('sender_name', '')}"
+        + (f"\n{prof['phone']}" if prof.get("phone") else "")
+    )
+    subject = f"Viewing request: {beds}-bed on {addr}" if beds else f"Viewing request: {addr}"
+    return subject, body
+
+
+def enquiry_button(conn: sqlite3.Connection, settings: Settings, pid: int) -> tuple[str, str] | None:
+    """The 'Enquire' button: WhatsApp if there is a mobile, else a Gmail draft, else the listing page.
+
+    You send it yourself: the link only opens the app with the message written.
+    """
+    ch = contact_channels(conn, settings, pid)
+    subject, body = pitch(conn, settings, pid)
+    if ch["whatsapp"]:
+        return "Enquire on WhatsApp", f"https://wa.me/{ch['whatsapp']}?text={quote(body)}"
+    if ch["email"]:
+        return "Enquire by email", ("https://mail.google.com/mail/?view=cm&fs=1"
+                                    f"&to={quote(ch['email'])}&su={quote(subject)}&body={quote(body)}")
+    if ch["url"]:
+        return "Enquire on the listing", ch["url"]
+    return None
 
 
 def build_enquiry(conn: sqlite3.Connection, settings: Settings, pid: int) -> int:

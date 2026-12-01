@@ -11,8 +11,8 @@ from datetime import datetime
 from . import ai, correspond, learn, viewings
 from .config import Settings
 from .db import utcnow
-from .notify import buttons_for, eligible, property_card
-from .scoring import latest_score
+from .notify import _floor_text, eligible, send_property
+from .scoring import CRITERIA_NAMES, latest_score, load_weights
 from .telegram import Telegram
 
 log = logging.getLogger(__name__)
@@ -20,8 +20,8 @@ log = logging.getLogger(__name__)
 HELP = (
     "Commands:\n/top - best live flats\n/status - sources and spend\n/pause and /resume - stop or restart alerts\n"
     "/weights - current scoring weights\n/help - this list\n\n"
-    "Buttons: Enquire drafts an email to the agent (you approve before it is sent); Not for us teaches the scoring; "
-    "Tell me more shows the full breakdown."
+    "Buttons: Enquire opens WhatsApp (or a Gmail draft, or the listing) with a message ready for you to send; "
+    "Not for us hides the flat and asks why, so the ratings learn; Tell me more explains the rating."
 )
 
 
@@ -40,33 +40,53 @@ def paused(conn: sqlite3.Connection) -> bool:
 
 
 def details_text(conn: sqlite3.Connection, pid: int) -> str:
+    """'Tell me more': the rating explained in plain words."""
     s = latest_score(conn, pid)
     p = conn.execute("SELECT * FROM properties WHERE id = ?", (pid,)).fetchone()
     facts = json.loads(p["facts"] or "{}")
-    lines = [f"<b>Details for flat #{pid}</b>"]
-    if s:
-        subs = json.loads(s["sub_scores"])
-        lines.append("Scores: " + ", ".join(f"{k} {v}" for k, v in subs.items()))
-        extra = json.loads(s["flags"])
-        b = extra.get("bills") or {}
-        if b:
-            lines.append(f"Bills (estimated): council tax £{b['council_tax']} ({b['council'].title()} band {b['band']}, estimated), "
-                         f"energy £{b['energy']}, water £{b['water']}, broadband £{b['broadband']} = £{b['total']}/month")
-        t = extra.get("transport") or {}
-        if t:
-            lines.append(f"Nearest Tube line: {t.get('tunnel_line')} ~{t.get('tunnel_m')} m; nearest main road: "
-                         f"{t.get('main_road')} ~{t.get('main_road_m')} m ({t.get('evidence')})")
-    ev = [f"{k}: {facts[k]} ({facts.get(k + '_evidence', 'unknown')})" for k in
-          ("rent_pcm", "size_sqm", "bedrooms", "floor", "furnishing", "available_from") if facts.get(k) is not None]
-    lines.append("Facts: " + _esc("; ".join(ev)))
-    lines.append(f"Location: {_esc(p['location_precision'])}, {_esc(p['boundary_status'])}")
+    addr = p["address"] or facts.get("address") or "this flat"
+    lines = [f"<b>{_esc(addr)}</b>"]
+    if not s:
+        return "\n".join(lines + ["Not rated yet."])
+    extra = json.loads(s["flags"])
+    subs = json.loads(s["sub_scores"])
+    why = extra.get("explain") or {}
+    w = extra.get("weights") or load_weights(conn)
+    lines.append(f"<b>Rated {s['total']:.1f}/10</b>, made up of:")
+    for k in sorted(subs, key=lambda k: -w.get(k, 0)):
+        lines.append(f"- {CRITERIA_NAMES.get(k, k)}: {subs[k]:g}/10 (counts for {w.get(k, 0):.0%})"
+                     + (f", {_esc(why[k])}" if why.get(k) else ""))
+    if extra.get("hard_fail"):
+        lines.append("Ruled out because: " + _esc("; ".join(extra["hard_fail"])))
+    confidence = {"High": "most facts are confirmed by the listing", "Medium": "some facts are estimated",
+                  "Low": "several facts are missing or estimated"}.get(s["confidence"], "")
+    if confidence:
+        lines.append(f"How sure: {s['confidence'].lower()}, {confidence}")
+    lines.append("")
+    rent = facts.get("rent_pcm")
+    if rent:
+        lines.append(f"Rent £{rent:,.0f} a month" + (f", about £{extra['all_in_pcm']:,.0f} with bills" if extra.get("all_in_pcm") else ""))
+    if facts.get("floor"):
+        lines.append(_floor_text(facts["floor"]).capitalize())
+    if facts.get("available_from"):
+        lines.append(f"Available {'now' if facts['available_from'] == 'now' else 'from ' + facts['available_from']}")
+    if facts.get("furnishing"):
+        lines.append(facts["furnishing"].replace("_", " ").capitalize())
+    flags = [f for f in extra.get("flags", []) if f != "size unverified"]
+    if flags:
+        lines.append("Worth checking: " + _esc("; ".join(flags)))
     hist = conn.execute(
-        """SELECT s.observed_at, s.rent_pcm, s.status, l.source_id FROM listing_snapshots s JOIN listings l ON l.id = s.listing_id
-           WHERE l.property_id = ? ORDER BY s.id""", (pid,)).fetchall()
-    if len(hist) > 1:
-        lines.append("History: " + _esc("; ".join(f"{h['observed_at'][:10]} {h['source_id']} £{h['rent_pcm'] or 0:,.0f} {h['status']}" for h in hist[-6:])))
-    for l in conn.execute("SELECT url, source_id, match_method FROM listings WHERE property_id = ?", (pid,)):
-        lines.append(f'<a href="{_esc(l["url"])}">{_esc(l["source_id"])}</a> (match: {_esc(l["match_method"])})')
+        """SELECT s.observed_at, s.rent_pcm FROM listing_snapshots s JOIN listings l ON l.id = s.listing_id
+           WHERE l.property_id = ? AND s.rent_pcm IS NOT NULL ORDER BY s.id""", (pid,)).fetchall()
+    prices = []
+    for h in hist:
+        if not prices or abs(prices[-1][1] - h["rent_pcm"]) > 1:
+            prices.append((h["observed_at"][:10], h["rent_pcm"]))
+    if len(prices) > 1:
+        lines.append("Price history: " + ", then ".join(f"£{r:,.0f} ({d[8:10]}/{d[5:7]})" for d, r in prices[-4:]))
+    first = conn.execute("SELECT MIN(first_seen_at) AS t FROM listings WHERE property_id = ?", (pid,)).fetchone()["t"]
+    if first:
+        lines.append(f"First seen {first[8:10]}/{first[5:7]}")
     return "\n".join(lines)
 
 
@@ -95,8 +115,7 @@ def _handle_command(conn: sqlite3.Connection, settings: Settings, tg: Telegram, 
         if not rows:
             tg.send("No live flats above 5/10 right now.")
         for pid, _, _ in rows:
-            text_, _photo = property_card(conn, pid)
-            tg.send(text_, buttons_for(pid))
+            send_property(conn, tg, pid)
     elif cmd == "/status":
         lines = ["<b>Sources</b>"]
         for s in conn.execute("SELECT name, last_success_at, consecutive_errors FROM sources WHERE enabled = 1 ORDER BY name"):
@@ -115,10 +134,9 @@ def _handle_command(conn: sqlite3.Connection, settings: Settings, tg: Telegram, 
         _set_meta(conn, "paused", "0")
         tg.send("Alerts back on.")
     elif cmd == "/weights":
-        from .scoring import load_weights
-
         w = load_weights(conn)
-        tg.send("Weights: " + ", ".join(f"{k} {v:.0%}" for k, v in w.items()))
+        tg.send("How much each part counts in the rating now:\n" + "\n".join(
+            f"- {CRITERIA_NAMES.get(k, k)}: {v:.0%}" for k, v in sorted(w.items(), key=lambda kv: -kv[1])))
 
 
 def _handle_callback(conn: sqlite3.Connection, settings: Settings, tg: Telegram, data: str, user: str) -> None:
@@ -127,16 +145,29 @@ def _handle_callback(conn: sqlite3.Connection, settings: Settings, tg: Telegram,
         if action == "nfu":
             pid = int(rest)
             learn.record_feedback(conn, pid, "not_for_us")
-            learn.retrain(conn)
-            tg.send(f"Noted, flat #{pid} hidden. This feedback tunes the scoring.")
+            p = conn.execute("SELECT address FROM properties WHERE id = ?", (pid,)).fetchone()
+            keys = list(learn.REASONS)
+            rows = [[(learn.REASONS[k][0], f"why:{pid}:{k}") for k in keys[i:i + 2]] for i in range(0, len(keys), 2)]
+            tg.send(f"Hidden: {_esc(p['address'] if p else 'that flat')}. What put you off? I'll weigh that more from now on.", rows)
+        elif action == "why":
+            pid_s, _, reason = rest.partition(":")
+            crit = learn.learn_from_reason(conn, int(pid_s), reason)
+            if crit:
+                from .app import transport_for
+                from .scoring import rescore_changed
+
+                rescore_changed(conn, settings.criteria, transport_for(settings), all_props=True)
+                w = load_weights(conn)
+                tg.send(f"Got it. {CRITERIA_NAMES[crit]} now counts for {w[crit]:.0%} of the rating, and all flats are re-rated.")
+            else:
+                tg.send("Got it, thanks.")
         elif action == "more":
             tg.send(details_text(conn, int(rest)))
-        elif action == "enq":
+        elif action == "enq":  # buttons on alerts sent before Enquire became a link
             pid = int(rest)
             learn.record_feedback(conn, pid, "interested")
-            learn.retrain(conn)
-            mid = correspond.build_enquiry(conn, settings, pid)
-            _show_draft(conn, tg, mid)
+            btn = correspond.enquiry_button(conn, settings, pid)
+            tg.send("Your message is ready to send:", [[btn]] if btn else None)
         elif action == "send":
             mid = int(rest)
             try:
