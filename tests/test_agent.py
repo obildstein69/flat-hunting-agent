@@ -178,7 +178,7 @@ def test_tell_me_more_is_plain(env, settings):
     rescore_changed(conn, crit, Transport(None))
     pid = conn.execute("SELECT id FROM properties").fetchone()[0]
     text = bot.details_text(conn, pid)
-    assert "Landlord: 9.5/10 (counts for 25%), Howard de Walden Estate, one of the big London estates" in text
+    assert "Landlord: 9.5/10 (counts for 10%), Howard de Walden Estate, one of the big London estates" in text
     assert "Size: " in text and "92 sqm" in text
     assert "council tax" not in text.lower() and "evidence" not in text
 
@@ -243,7 +243,7 @@ def test_learning_moves_weights(env):
                                   "size": 7, "quietness": 6, "extras": 5}), pid))
         learn.record_feedback(conn, pid, "interested" if i % 2 == 0 else "not_for_us")
     w = learn.retrain(conn)
-    assert w and w["landlord"] > 0.25 and abs(sum(w.values()) - 1) < 1e-3
+    assert w and w["landlord"] > 0.10 and abs(sum(w.values()) - 1) < 1e-3
 
 
 def test_telegram_rejects_strangers(env, settings):

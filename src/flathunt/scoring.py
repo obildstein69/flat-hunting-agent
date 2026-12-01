@@ -19,17 +19,19 @@ from .db import dumps, utcnow
 from .geo.transport import Transport, TransportCheck
 from .models import ESTIMATED, INFERRED, STATED
 
-RULES_VERSION = "2026-12-02.1"
+RULES_VERSION = "2026-12-02.2"
 
+# Your split (2026-12-01). "Not for us" feedback adjusts from here.
 DEFAULT_WEIGHTS = {
-    "landlord": 0.25,
     "quality": 0.20,
-    "location": 0.15,
+    "size": 0.20,
     "value": 0.15,
-    "size": 0.10,
-    "quietness": 0.10,
-    "extras": 0.05,
+    "quietness": 0.15,
+    "landlord": 0.10,
+    "location": 0.10,
+    "extras": 0.10,
 }
+WEIGHTS_BASE = "2026-12-01b"  # change when DEFAULT_WEIGHTS change: learned weights restart from the new base
 
 # Monthly council tax by band, 2026/27 approximations (Westminster is among the
 # lowest in England, Camden among the higher). Label: estimated.
@@ -429,6 +431,12 @@ def score_property(
 
 
 def load_weights(conn: sqlite3.Connection) -> dict[str, float]:
+    base = conn.execute("SELECT value FROM meta WHERE key = 'weights_base'").fetchone()
+    if not base or base["value"] != WEIGHTS_BASE:
+        conn.execute("DELETE FROM meta WHERE key IN ('weights', 'weights_feedback_count')")
+        conn.execute("INSERT INTO meta(key, value) VALUES ('weights_base', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                     (WEIGHTS_BASE,))
+        conn.commit()
     row = conn.execute("SELECT value FROM meta WHERE key = 'weights'").fetchone()
     if row:
         try:
