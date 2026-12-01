@@ -1,0 +1,111 @@
+# Sources the agent monitors. Checked 2026-11-30 unless marked "unverified".
+#
+# Rules: public listing pages only, robots.txt honoured (enforced in code),
+# one request every 3+ seconds per site, no logins, no bot-protection bypass.
+# The big portals (Rightmove, Zoopla, OnTheMarket) are never fetched: their
+# terms forbid it, so they come in through alert emails (source `portal_alerts`).
+#
+# Districts in or near the search area, used in link filters below:
+#   w1[ghktuwjsbch], wc1[abehnrx], wc2[bh], sw1[ay]
+
+sources:
+  # ---------------- Estates (tier 1 landlords) ----------------
+  - id: hdwe
+    name: Howard de Walden Estate - residential
+    kind: hdwe_json
+    url: https://www.hdwe.co.uk/our-properties/residential-homes
+    organisation: Howard de Walden Estate
+    organisation_kind: estate
+    tier: 1
+    interval_minutes: 20
+
+  - id: langham_watch
+    name: Langham Estate - residential page (no listings published; watch for changes)
+    kind: page_watch
+    url: https://langhamestate.com/residential-property-central-london/
+    organisation: Langham Estate
+    organisation_kind: estate
+    tier: 1
+    interval_minutes: 360
+
+  - id: portman_watch
+    name: Portman Estate - residential page (lets via Carter Jonas, Dexters Marylebone, Cluttons)
+    kind: page_watch
+    url: https://portmanestate.co.uk/properties/residential/
+    organisation: Portman Estate
+    organisation_kind: estate
+    tier: 1
+    interval_minutes: 360
+
+  - id: bedford_watch
+    name: Bedford Estates - residential page (lets via Greater London Properties and Chestertons Covent Garden)
+    kind: page_watch
+    url: https://www.bedfordestates.com/residential/
+    organisation: Bedford Estates
+    organisation_kind: estate
+    tier: 1
+    interval_minutes: 360
+
+  # The Crown Estate publishes its lettings only on Rightmove (branch 235481):
+  # covered by a Rightmove alert on that branch (see docs/SETUP.md).
+
+  # ---------------- Agencies ----------------
+  - id: glp
+    name: Greater London Properties (Bedford Estates appointed agent)
+    kind: generic_html
+    index_urls:
+      - https://www.greaterlondonproperties.co.uk/to-rent/
+    link_pattern: '/property/to-let/[^/]*-(?:w1[a-z]|wc1[a-z]|wc2[a-z]|sw1[ay])-[\d-]+/?$'
+    id_pattern: '-(\d+)/?$'
+    organisation: Greater London Properties
+    interval_minutes: 30
+    refresh_hours: 12
+
+  - id: dexters_central
+    name: Dexters - Marylebone, Fitzrovia, Mayfair, Bloomsbury offices
+    kind: generic_html
+    index_urls:
+      - https://www.dexters.co.uk/property-lettings/properties-to-rent-in-london-from-marylebone-office
+      - https://www.dexters.co.uk/property-lettings/properties-to-rent-in-london-from-fitzrovia-office    # unverified office slug
+      - https://www.dexters.co.uk/property-lettings/properties-to-rent-in-london-from-mayfair-office      # unverified office slug
+      - https://www.dexters.co.uk/property-lettings/properties-to-rent-in-london-from-bloomsbury-office   # unverified office slug
+    link_pattern: '/property-for-rent/[^/]*-(?:w1[a-z]|wc1[a-z]|wc2[a-z]|sw1[ay])/\d+$'
+    id_pattern: '/(\d+)$'
+    next_page_pattern: '/page-[2-4]$'
+    max_pages: 4
+    organisation: Dexters
+    interval_minutes: 30
+    refresh_hours: 12
+
+  - id: portico
+    name: Portico (Bloomsbury office and central listings, via its property sitemap)
+    kind: generic_html
+    sitemap_urls:
+      - https://www.portico.com/properties.xml
+    sitemap_filter: '/properties-to-rent/[^/]*-(?:w1[a-z]|wc1[a-z]|wc2[a-z]|sw1[ay])/\w+/$'
+    link_pattern: '/properties-to-rent/'
+    id_pattern: '/(\w+)/$'
+    organisation: Portico
+    interval_minutes: 30
+    refresh_hours: 24
+
+  # JavaScript-built search pages. Enable after checking the URL on the server
+  # (`flathunt check-source <id>`); until then these agents are covered by
+  # portal alert emails, as they publish to Rightmove within minutes.
+  - id: carter_jonas_marylebone
+    name: Carter Jonas Marylebone (Howard de Walden and Portman retained agent)
+    kind: generic_html
+    enabled: false
+    render: true
+    index_urls:
+      - https://www.carterjonas.co.uk/property-search?division=Lettings&area=Marylebone   # unverified
+    link_pattern: 'carterjonas\.co\.uk/property/'
+    organisation: Carter Jonas
+    interval_minutes: 30
+
+  # ---------------- Portal alert emails ----------------
+  - id: portal_alerts
+    name: Portal alert emails (Rightmove, Zoopla, OnTheMarket, PrimeLocation, OpenRent)
+    kind: imap_alerts
+    interval_minutes: 10
+    since_days: 3

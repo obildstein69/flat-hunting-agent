@@ -1,0 +1,28 @@
+# Tenant profile used in enquiry emails. Only this summary is ever shared with
+# agents: no documents, payslips or account details (hard rule in code).
+sender_name: Olivier Bildstein
+reply_to: contact@materacapital.com
+phone: ""                     # optional, add if you want agents to call
+summary: >-
+  We are a professional couple who have been together for five years, both working in finance,
+  with a combined income comfortably above the level needed for this rent. References are ready,
+  and we can move quickly on the right flat.
+move_in: around the end of January or early February 2027
+signature: |
+  Best regards,
+  Olivier Bildstein
+
+# Viewing windows you accept (Europe/London). Agent proposals outside these are
+# still shown to you, just marked.
+viewing_windows:
+  - days: [mon, tue, wed, thu, fri]
+    start: "18:00"
+    end: "20:00"
+  - days: [sat]
+    start: "10:00"
+    end: "13:00"
+viewing_minutes: 30
+travel_buffer_minutes: 20
+
+limits:
+  max_emails_per_day: 10

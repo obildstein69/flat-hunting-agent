@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flathunt"
+version = "0.1.0"
+description = "Autonomous London rental flat sourcing agent"
+requires-python = ">=3.11"
+dependencies = [
+  "httpx>=0.27",
+  "beautifulsoup4>=4.12",
+  "lxml>=5",
+  "shapely>=2",
+  "APScheduler>=3.10,<4",
+  "PyYAML>=6",
+  "Pillow>=10",
+  "python-dateutil>=2.8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+ai = ["anthropic>=1.0"]
+calendar = ["icalendar>=5", "recurring-ical-events>=2"]
+js = ["playwright>=1.40"]
+
+[project.scripts]
+flathunt = "flathunt.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+flathunt = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
