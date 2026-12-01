@@ -1,0 +1,16 @@
+services:
+  flathunt:
+    build:
+      context: .
+      args:
+        INSTALL_PLAYWRIGHT: "false"   # "true" only if you enable a JavaScript-rendered source
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

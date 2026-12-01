@@ -1,0 +1,265 @@
+"""Scoring, alerts, Telegram flows, emails, viewings and learning (no network)."""
+
+import json
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+import yaml
+
+from flathunt import bot, correspond, learn, notify, viewings
+from flathunt import db as dbm
+from flathunt.config import Settings
+from flathunt.geo.boundary import Boundary
+from flathunt.geo.transport import Transport
+from flathunt.models import ListingCandidate
+from flathunt.pipeline import IngestStats, ingest
+from flathunt.scoring import rescore_changed, score_property
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class FakeTelegram:
+    def __init__(self):
+        self.sent = []
+        self.configured = True
+        self.chat_id = "1"
+
+    def send(self, text, buttons=None, disable_preview=True):
+        self.sent.append((text, buttons))
+        return len(self.sent)
+
+    def send_photo(self, url, caption, buttons=None):
+        return self.send(caption, buttons)
+
+    def answer_callback(self, *a, **k):
+        pass
+
+    def is_allowed(self, user, chat):
+        return str(chat) == self.chat_id
+
+
+@pytest.fixture
+def settings(tmp_path):
+    return Settings(db_path=tmp_path / "t.db", config_dir=ROOT / "config", raw_dir=tmp_path / "raw")
+
+
+@pytest.fixture
+def env(settings):
+    conn = dbm.connect(":memory:")
+    dbm.init_db(conn)
+    dbm.sync_sources(conn, settings.sources)
+    crit = settings.criteria
+    b = Boundary(ROOT / "config" / "boundary.geojson", 100, 40)
+    return conn, crit, b
+
+
+def good_flat(**kw):
+    c = ListingCandidate(
+        source_id="hdwe", external_id=kw.pop("ext", "9001"), url="https://www.hdwe.co.uk/x/9001",
+        title="2 bedroom flat to rent in Marylebone", address="Weymouth Street, Marylebone W1G",
+        lat=51.5205, lng=-0.1480, rent_pcm=3650, bedrooms=2, size_sqm=92, floor="3",
+        features=["porter", "lift"], status="available", landlord_name="Howard de Walden Estate",
+        agent_name="Howard de Walden Estate", description="Newly refurbished, bright lateral flat with wooden floors.",
+        image_urls=["https://example.com/a.jpg"],
+    )
+    c.evidence.update({k: "stated" for k in ("rent_pcm", "bedrooms", "size_sqm", "lat", "lng")})
+    c.evidence["floor"] = "inferred"
+    for k, v in kw.items():
+        setattr(c, k, v)
+    return c
+
+
+def test_score_good_flat(env):
+    conn, crit, b = env
+    dbm.upsert_organisation(conn, "Howard de Walden Estate", "estate", 1)
+    ingest(conn, good_flat(), b, crit, IngestStats())
+    p = conn.execute("SELECT * FROM properties").fetchone()
+    s = score_property(conn, p, crit, Transport(None))
+    assert not s.hard_fail
+    assert s.sub_scores["landlord"] == 9.5
+    assert s.total >= 7.0 and s.confidence == "High"
+    assert s.show
+
+
+def test_score_hard_fail_and_tube_flag(env):
+    conn, crit, b = env
+    # Over budget
+    ingest(conn, good_flat(ext="1", rent_pcm=4500), b, crit, IngestStats())
+    # On top of the Central line under Oxford Street (still inside boundary, just north of Oxford St)
+    ingest(conn, good_flat(ext="2", lat=51.5149, lng=-0.1440, address="Oxford Street W1C", size_sqm=75), b, crit, IngestStats())
+    rows = conn.execute("SELECT * FROM properties ORDER BY id").fetchall()
+    s1 = score_property(conn, rows[0], crit, Transport(None))
+    assert s1.total == 0 and "over" in s1.hard_fail[0]
+    s2 = score_property(conn, rows[1], crit, Transport(None))
+    assert not s2.hard_fail  # Tube never excludes
+    assert any("Tube line" in f for f in s2.flags)
+    assert s2.sub_scores["quietness"] < 5
+
+
+def test_all_in_bills_cap(env):
+    conn, crit, b = env
+    # Bloomsbury (Camden council tax), rent just under £3,900 but all-in over £4,200
+    ingest(conn, good_flat(ext="3", lat=51.5190, lng=-0.1290, address="Bedford Square WC1B", rent_pcm=3890, size_sqm=110), b, crit, IngestStats())
+    p = conn.execute("SELECT * FROM properties").fetchone()
+    s = score_property(conn, p, crit, Transport(None))
+    assert s.bills["council"] == "camden"
+    assert s.hard_fail and "all-in" in s.hard_fail[0]
+
+
+def test_instant_alert_and_buttons(env, settings):
+    conn, crit, b = env
+    dbm.upsert_organisation(conn, "Howard de Walden Estate", "estate", 1)
+    ingest(conn, good_flat(), b, crit, IngestStats())
+    rescore_changed(conn, crit, Transport(None))
+    tg = FakeTelegram()
+    pid = conn.execute("SELECT id FROM properties").fetchone()[0]
+    conn.execute("UPDATE scores SET total = 8.8")
+    assert notify.send_instant(conn, tg) == 1
+    assert notify.send_instant(conn, tg) == 0  # never twice
+    text, buttons = tg.sent[0]
+    assert "£3,650 pcm" in text and "92 sqm" in text and "3rd floor" in text
+    assert buttons[0][0] == ("Enquire", f"enq:{pid}")
+
+
+def test_digest_and_not_for_us(env, settings):
+    conn, crit, b = env
+    ingest(conn, good_flat(), b, crit, IngestStats())
+    rescore_changed(conn, crit, Transport(None))
+    tg = FakeTelegram()
+    pid = conn.execute("SELECT id FROM properties").fetchone()[0]
+    bot._handle_callback(conn, settings, tg, f"nfu:{pid}", "42")
+    assert notify.send_digest(conn, tg, "12:00") == 0
+    assert "Nothing new" in tg.sent[-1][0]
+
+
+def test_enquiry_flow_requires_approval(env, settings, monkeypatch):
+    conn, crit, b = env
+    c = good_flat()
+    c.raw["agent_emails"] = ["lettings@example-agent.co.uk"]
+    ingest(conn, c, b, crit, IngestStats())
+    pid = conn.execute("SELECT id FROM properties").fetchone()[0]
+    sent = []
+    monkeypatch.setattr(correspond, "send_email", lambda to, subj, body, **k: sent.append((to, subj, body)) or "<m1@x>")
+    tg = FakeTelegram()
+    bot._handle_callback(conn, settings, tg, f"enq:{pid}", "42")
+    assert not sent  # drafting never sends
+    draft_text, buttons = tg.sent[-1]
+    assert "lettings@example-agent.co.uk" in draft_text and "Weymouth Street" in draft_text
+    send_cb = buttons[0][0][1]
+    bot._handle_callback(conn, settings, tg, send_cb, "42")
+    assert sent and sent[0][0] == "lettings@example-agent.co.uk"
+    assert conn.execute("SELECT COUNT(*) FROM approvals WHERE action = 'send_email'").fetchone()[0] == 1
+    bot._handle_callback(conn, settings, tg, send_cb, "42")  # double tap
+    assert len(sent) == 1
+    assert conn.execute("SELECT label FROM feedback").fetchone()[0] == "interested"
+
+
+def test_slot_extraction_and_windows():
+    today = datetime(2026, 12, 1, 9, 0)  # a Tuesday
+    slots = correspond.find_slots_without_ai("Could you do Thursday at 6.30pm or Saturday 10am? Otherwise 8th December 7pm.", today)
+    assert "2026-12-03T18:30" in slots and "2026-12-05T10:00" in slots and "2026-12-08T19:00" in slots
+    prof = yaml.safe_load((ROOT / "config" / "profile.yaml").read_text())
+    lon = ZoneInfo("Europe/London")
+    assert viewings.in_windows(datetime(2026, 12, 3, 18, 30, tzinfo=lon), prof["viewing_windows"], 30)
+    assert not viewings.in_windows(datetime(2026, 12, 3, 14, 0, tzinfo=lon), prof["viewing_windows"], 30)
+
+
+def test_busy_from_ics():
+    ics = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20261203T180000Z\nDTEND:20261203T190000Z\nSUMMARY:x\nEND:VEVENT\nEND:VCALENDAR\n"
+    lon = ZoneInfo("Europe/London")
+    busy = viewings.busy_intervals(ics, datetime(2026, 12, 1, tzinfo=lon), datetime(2026, 12, 10, tzinfo=lon))
+    assert len(busy) == 1
+    assert viewings.is_free(datetime(2026, 12, 3, 18, 30, tzinfo=lon), busy, 30, 20) is False
+    assert viewings.is_free(datetime(2026, 12, 5, 10, 0, tzinfo=lon), busy, 30, 20) is True
+    ics_out = viewings.invite_ics(datetime(2026, 12, 5, 10, 0, tzinfo=lon), 30, "Viewing", "Weymouth St", "d", "a@b.c", "me@x.y")
+    assert "METHOD:REQUEST" in ics_out and "DTSTART:20261205T100000Z" in ics_out
+
+
+def test_learning_moves_weights(env):
+    conn, crit, b = env
+    for i in range(6):
+        ingest(conn, good_flat(ext=f"L{i}", lat=51.5205 + i * 0.001), b, crit, IngestStats())
+    rescore_changed(conn, crit, Transport(None))
+    ids = [r[0] for r in conn.execute("SELECT id FROM properties")]
+    for i, pid in enumerate(ids):
+        # liked flats have high landlord scores, rejected ones low
+        conn.execute("UPDATE scores SET sub_scores = ? WHERE property_id = ?",
+                     (json.dumps({"landlord": 9.5 if i % 2 == 0 else 3, "quality": 6, "location": 6, "value": 5,
+                                  "size": 7, "quietness": 6, "extras": 5}), pid))
+        learn.record_feedback(conn, pid, "interested" if i % 2 == 0 else "not_for_us")
+    w = learn.retrain(conn)
+    assert w and w["landlord"] > 0.25 and abs(sum(w.values()) - 1) < 1e-3
+
+
+def test_telegram_rejects_strangers(env, settings):
+    conn, crit, b = env
+    tg = FakeTelegram()
+    bot.handle_update(conn, settings, tg, {"message": {"from": {"id": 7}, "chat": {"id": 999}, "text": "/status"}})
+    assert tg.sent == []
+    bot.handle_update(conn, settings, tg, {"message": {"from": {"id": 7}, "chat": {"id": 1}, "text": "/status"}})
+    assert "Sources" in tg.sent[0][0]
+
+
+class FakeResponse:
+    def __init__(self, text, url):
+        self.text, self.url, self.content = text, url, text.encode()
+
+
+class FakeClient:
+    user_agent = "test"
+
+    def __init__(self, pages):
+        self.pages = pages
+
+    def get(self, url, retries=2):
+        if url not in self.pages:
+            raise RuntimeError(f"unexpected fetch {url}")
+        return FakeResponse(self.pages[url], url)
+
+    def allowed(self, url):
+        return True
+
+    def close(self):
+        pass
+
+
+def test_end_to_end_run(settings, monkeypatch):
+    """HDWE run -> ingest -> score -> instant alert, offline."""
+    from flathunt.app import score_and_alert
+    from flathunt.runner import run_source
+
+    conn = dbm.connect(":memory:")
+    dbm.init_db(conn)
+    dbm.sync_sources(conn, settings.sources)
+    src = next(s for s in settings.sources if s["id"] == "hdwe")
+    client = FakeClient({src["url"]: (ROOT / "tests" / "fixtures" / "hdwe_residential.html").read_text()})
+    monkeypatch.setattr("flathunt.runner.geocode_postcode", lambda *a, **k: None)
+    rep = run_source(conn, settings, src, client)
+    assert rep.ok and rep.stats.new_properties == 3
+    tg = FakeTelegram()
+    score_and_alert(conn, settings, tg)
+    assert conn.execute("SELECT COUNT(*) FROM scores").fetchone()[0] == 3
+    # all three HDWE flats fail a hard limit (rent or size), so nothing is sent
+    assert tg.sent == []
+    # second run: nothing new, nothing changed
+    rep2 = run_source(conn, settings, src, client)
+    assert rep2.stats.new_properties == 0 and rep2.stats.changed == 0
+    assert conn.execute("SELECT consecutive_errors FROM sources WHERE id = 'hdwe'").fetchone()[0] == 0
+
+
+def test_digest_due_catches_up_after_delays(tmp_path):
+    from datetime import datetime
+
+    from flathunt.app import digest_due
+    from flathunt.db import connect, init_db
+
+    conn = connect(tmp_path / "t.db")
+    init_db(conn)
+    assert digest_due(conn, datetime(2026, 12, 2, 11, 50)) is None
+    assert digest_due(conn, datetime(2026, 12, 2, 12, 31)) == "12:00"
+    conn.execute("INSERT INTO meta(key, value) VALUES ('digest_12:00', '2026-12-02')")
+    assert digest_due(conn, datetime(2026, 12, 2, 13, 7)) is None
+    assert digest_due(conn, datetime(2026, 12, 2, 18, 40)) == "18:00"
+    assert digest_due(conn, datetime(2026, 12, 3, 12, 7)) == "12:00"

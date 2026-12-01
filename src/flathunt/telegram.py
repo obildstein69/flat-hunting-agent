@@ -1,0 +1,66 @@
+"""Minimal Telegram Bot API client (HTTP only, no extra dependency)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from typing import Any
+
+import httpx
+
+log = logging.getLogger(__name__)
+
+
+class Telegram:
+    def __init__(self, token: str | None = None, chat_id: str | None = None):
+        self.token = token or os.environ.get("TELEGRAM_BOT_TOKEN", "")
+        self.chat_id = chat_id or os.environ.get("TELEGRAM_CHAT_ID", "")
+        # Only these Telegram user ids may press buttons or send commands
+        allowed = os.environ.get("TELEGRAM_ALLOWED_USER_IDS", "")
+        self.allowed_users = {int(x) for x in allowed.split(",") if x.strip().isdigit()}
+        self._client = httpx.Client(timeout=60)
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.token and self.chat_id)
+
+    def _call(self, method: str, **params: Any) -> Any:
+        url = f"https://api.telegram.org/bot{self.token}/{method}"
+        payload = {k: (json.dumps(v) if isinstance(v, (dict, list)) else v) for k, v in params.items() if v is not None}
+        r = self._client.post(url, data=payload)
+        data = r.json()
+        if not data.get("ok"):
+            raise RuntimeError(f"Telegram {method} failed: {data.get('description')}")
+        return data["result"]
+
+    def send(self, text: str, buttons: list[list[tuple[str, str]]] | None = None, disable_preview: bool = True) -> int:
+        markup = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in buttons]} if buttons else None
+        res = self._call("sendMessage", chat_id=self.chat_id, text=text[:4096], parse_mode="HTML",
+                         disable_web_page_preview=disable_preview, reply_markup=markup)
+        return res["message_id"]
+
+    def send_photo(self, photo_url: str, caption: str, buttons: list[list[tuple[str, str]]] | None = None) -> int:
+        markup = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in row] for row in buttons]} if buttons else None
+        try:
+            res = self._call("sendPhoto", chat_id=self.chat_id, photo=photo_url, caption=caption[:1024],
+                             parse_mode="HTML", reply_markup=markup)
+            return res["message_id"]
+        except RuntimeError:
+            # Some agency image hosts refuse Telegram's fetcher: fall back to text
+            return self.send(caption, buttons)
+
+    def answer_callback(self, callback_id: str, text: str = "") -> None:
+        try:
+            self._call("answerCallbackQuery", callback_query_id=callback_id, text=text[:200])
+        except RuntimeError as exc:
+            log.debug("answerCallbackQuery: %s", exc)
+
+    def get_updates(self, offset: int | None, timeout: int = 50) -> list[dict]:
+        return self._call("getUpdates", offset=offset, timeout=timeout, allowed_updates=["message", "callback_query"])
+
+    def is_allowed(self, user_id: int | None, chat_id: int | str | None) -> bool:
+        """Updates must come from the configured chat, and from a listed user when a list is set."""
+        if user_id is None or str(chat_id) != str(self.chat_id):
+            return False
+        return user_id in self.allowed_users if self.allowed_users else True

@@ -1,0 +1,65 @@
+# Runs the flat agent every 30 minutes on GitHub's free runners.
+# Setup and secrets: docs/SETUP.md, section "Run on GitHub".
+name: agent
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"   # every 30 min, off the busy top of the hour
+  workflow_dispatch: {}
+
+concurrency:
+  group: agent
+  cancel-in-progress: false
+
+permissions:
+  contents: write            # to save the encrypted state branch
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -e '.[ai,calendar]'
+
+      - name: Restore state
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: scripts/state.sh restore
+
+      - name: Fetch Tube and road geometry (first run only)
+        run: '[ -d config/geodata ] || flathunt fetch-geodata || echo "geodata unavailable: using built-in estimates"'
+
+      - name: Run agent
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_ALLOWED_USER_IDS: ${{ secrets.TELEGRAM_ALLOWED_USER_IDS }}
+          IMAP_HOST: ${{ secrets.MAIL_APP_PASSWORD && 'imap.gmail.com' || '' }}
+          IMAP_USER: contact@materacapital.com
+          IMAP_PASSWORD: ${{ secrets.MAIL_APP_PASSWORD }}
+          IMAP_FOLDER: INBOX
+          IMAP_ALLOWED_SENDERS: ${{ vars.IMAP_ALLOWED_SENDERS || 'rightmove.co.uk,zoopla.co.uk,onthemarket.com,primelocation.com,openrent.co.uk' }}
+          SMTP_HOST: ${{ secrets.MAIL_APP_PASSWORD && 'smtp.gmail.com' || '' }}
+          SMTP_PORT: "587"
+          SMTP_USER: contact@materacapital.com
+          SMTP_PASSWORD: ${{ secrets.MAIL_APP_PASSWORD }}
+          MAIL_FROM: contact@materacapital.com
+          MAIL_FROM_NAME: Olivier Bildstein
+          GOOGLE_CALENDAR_ICS_URL: ${{ secrets.GOOGLE_CALENDAR_ICS_URL }}
+          CALENDAR_INVITE_TO: ${{ secrets.CALENDAR_INVITE_TO }}
+          AI_ENABLED: ${{ secrets.ANTHROPIC_API_KEY && 'true' || 'false' }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AI_MONTHLY_CAP_USD: ${{ vars.AI_MONTHLY_CAP_USD || '10' }}
+          FLATHUNT_LOG_LEVEL: WARNING   # run logs are public in a public repository: counts only
+        run: flathunt tick --listen 45
+
+      - name: Save state
+        if: always()
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: scripts/state.sh save

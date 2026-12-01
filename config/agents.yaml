@@ -1,0 +1,8 @@
+# Lettings contacts by organisation, used when a listing page shows no email.
+# Taken from the organisations' own public pages; check before first use.
+agents:
+  Greater London Properties: megan@glp.co.uk        # Bedford Estates appointed agent (bedfordestates.com)
+  Howard de Walden Estate: ""                        # use the enquiry form on hdwe.co.uk
+  Dexters: ""
+  Portico: ""
+  Carter Jonas: ""

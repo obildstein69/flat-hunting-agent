@@ -1,0 +1,46 @@
+# Search criteria. Phase 1 uses the hard limits to tag candidates;
+# Phase 2 adds the weighted 0-10 score on top.
+
+budget:
+  max_rent_pcm: 3900          # advertised rent, excluding bills
+  max_all_in_pcm: 4200        # rent + estimated bills (Phase 2 estimates bills)
+  weekly_to_monthly: 4.3333   # pw x 52 / 12, the UK lettings convention
+
+size:
+  min_sqm: 70
+  ideal_sqm: 90
+
+bedrooms:
+  min: 1
+  preferred: 2
+
+move_in:
+  # Target window, roughly two months from the start of the search
+  earliest: 2027-01-15
+  latest: 2027-02-28
+
+location:
+  boundary_file: boundary.geojson
+  # Flats must sit at least this far from Edgware Road (quiet buffer)
+  edgware_road_buffer_m: 100
+  # Flats this close to the boundary edge get a "near edge" flag
+  edge_tolerance_m: 40
+  # Postcode districts that are wholly or partly inside the search area.
+  # Used only when a listing gives no exact location.
+  districts_inside: [W1G, W1U, W1W, W1T, W1K, W1J, W1S, WC1A, WC1B, WC1E, WC1H, WC1N, WC1R, SW1Y, SW1A]
+  districts_partial: [W1H, W1B, W1C, WC1X, WC2B, WC2H, NW1, W2]
+  districts_outside: [W1D, W1F, W8, W11, NW8, SW1X, SW3, SW7, E1, EC1, N1]
+
+flags:
+  # Tube tunnels lower the score and add a flag; never an exclusion (decided 2026-11-30)
+  tube_tunnel_exclude: false
+  avoid_floors: [lower_ground, basement, ground]
+
+landlords:
+  tier1:
+    - Howard de Walden Estate
+    - Grosvenor
+    - Bedford Estates
+    - Portman Estate
+    - The Crown Estate
+    - Langham Estate
