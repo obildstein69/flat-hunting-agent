@@ -247,3 +247,19 @@ def test_end_to_end_run(settings, monkeypatch):
     rep2 = run_source(conn, settings, src, client)
     assert rep2.stats.new_properties == 0 and rep2.stats.changed == 0
     assert conn.execute("SELECT consecutive_errors FROM sources WHERE id = 'hdwe'").fetchone()[0] == 0
+
+
+def test_digest_due_catches_up_after_delays(tmp_path):
+    from datetime import datetime
+
+    from flathunt.app import digest_due
+    from flathunt.db import connect, init_db
+
+    conn = connect(tmp_path / "t.db")
+    init_db(conn)
+    assert digest_due(conn, datetime(2026, 12, 2, 11, 50)) is None
+    assert digest_due(conn, datetime(2026, 12, 2, 12, 31)) == "12:00"
+    conn.execute("INSERT INTO meta(key, value) VALUES ('digest_12:00', '2026-12-02')")
+    assert digest_due(conn, datetime(2026, 12, 2, 13, 7)) is None
+    assert digest_due(conn, datetime(2026, 12, 2, 18, 40)) == "18:00"
+    assert digest_due(conn, datetime(2026, 12, 3, 12, 7)) == "12:00"

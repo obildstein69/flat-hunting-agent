@@ -1,12 +1,12 @@
 # flathunt - London flat sourcing agent
 
-A small always-on service that finds rental flats in Marylebone, Fitzrovia,
+A small agent that finds rental flats in Marylebone, Fitzrovia,
 Mayfair, St James's and Bloomsbury, scores them against our brief, and sends
 Telegram alerts at 12:00 and 18:00 London time (instantly for 8.5+). From
 Telegram you can enquire with an agent, and book viewings into your calendar.
 Nothing is ever sent to an agent without a tap from you.
 
-Runs at $0 by default: Oracle Cloud Always Free server, SQLite, Telegram, your
+Runs at $0 by default: GitHub Actions every 30 minutes (no server), SQLite, Telegram, your
 existing mailbox. Claude is optional and capped (`AI_MONTHLY_CAP_USD`, default $10).
 
 ## How it works
@@ -51,7 +51,7 @@ pytest                          # tests run offline
 ```
 
 Setting up accounts, Telegram and email: [docs/SETUP.md](docs/SETUP.md).
-Deploying to Oracle Cloud: [docs/DEPLOY.md](docs/DEPLOY.md).
+Running on GitHub Actions: [docs/SETUP.md](docs/SETUP.md), section 0. Alternative always-on server: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Commands
 
@@ -65,7 +65,8 @@ Deploying to Oracle Cloud: [docs/DEPLOY.md](docs/DEPLOY.md).
 | `flathunt digest` | Send the Telegram digest now |
 | `flathunt test-telegram` | Check the bot is connected |
 | `flathunt parse-email alert.eml` | Check the alert parser on a real portal email |
-| `flathunt fetch-geodata` | Download Tube tunnel and main-road geometry from OpenStreetMap (run once on the server) |
+| `flathunt tick` | Run whatever is due once and exit (what the GitHub workflow calls) |
+| `flathunt fetch-geodata` | Download Tube tunnel and main-road geometry from OpenStreetMap (the workflow runs it once) |
 | `flathunt boundary-map` | HTML map of the search area |
 | `flathunt weights [--reset]` | Show or reset learned weights |
 | `flathunt backup` | Compressed database copy |

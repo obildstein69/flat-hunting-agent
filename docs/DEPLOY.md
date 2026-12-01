@@ -1,4 +1,7 @@
-# Deploy on Oracle Cloud Always Free
+# Optional: deploy on Oracle Cloud Always Free
+
+The default setup runs on GitHub Actions (docs/SETUP.md, section 0) and needs no server.
+Use this instead only if you want Telegram buttons to answer instantly.
 
 About 30 minutes. Cost: £0.
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -27,6 +28,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init-db", help="create or migrate the database")
     sub.add_parser("serve", help="run the always-on service (scheduler, alerts, Telegram bot)")
+    p = sub.add_parser("tick", help="run whatever is due once and exit (for GitHub Actions or cron)")
+    p.add_argument("--listen", type=int, default=0, help="seconds to wait for Telegram taps before exiting")
     p = sub.add_parser("run", help="run sources once now")
     p.add_argument("source", nargs="*", help="source ids (default: all enabled)")
     p = sub.add_parser("check-source", help="fetch a source and print what it finds, without saving")
@@ -48,6 +51,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("stats", help="database and source health summary")
     args = ap.parse_args(argv)
 
+    if args.cmd == "tick":
+        logging.basicConfig(level=os.environ.get("FLATHUNT_LOG_LEVEL", "WARNING"), format="%(levelname)s %(name)s: %(message)s")
+        from .app import tick
+
+        print(json.dumps(tick(listen_seconds=args.listen)))
+        return 0
     if args.cmd == "serve":
         logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                             format="%(asctime)s %(levelname)s %(name)s: %(message)s")
