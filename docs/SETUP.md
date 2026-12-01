@@ -19,14 +19,22 @@ The bot ignores every chat and every person not listed.
 The agent uses one mailbox for three things: reading portal alerts, sending
 enquiries you approve, and reading agents' replies.
 
-- **Google Workspace**: **(you)** turn on 2-Step Verification, then create an App password
-  (Google Account > Security > App passwords). Then:
-  `IMAP_HOST=imap.gmail.com`, `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`,
-  `IMAP_USER` = `SMTP_USER` = `MAIL_FROM` = the address, both passwords = the app password
-- **Microsoft 365**: IMAP and SMTP AUTH are often disabled by the tenant; an admin must enable
-  them for this mailbox, and an app password needs per-user MFA. Host names:
-  `outlook.office365.com` (IMAP) and `smtp.office365.com` (SMTP, port 587)
-- **Other providers**: use their IMAP/SMTP settings
+The mailbox is on Google Workspace (Gmail). `.env.example` already has the Gmail settings:
+`IMAP_HOST=imap.gmail.com`, `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, and
+`IMAP_USER` = `SMTP_USER` = `MAIL_FROM` = contact@materacapital.com. You only add the app password.
+
+1. **(you, Workspace admin)** admin.google.com > Security > Authentication > 2-Step Verification:
+   allow users to turn it on
+2. **(you, Workspace admin)** Apps > Google Workspace > Gmail > End User Access: make sure
+   IMAP access is on (it is by default)
+3. **(you)** Signed in as contact@materacapital.com, turn on 2-Step Verification at
+   myaccount.google.com/security
+4. **(you)** Create an app password at myaccount.google.com/apppasswords (name it "flathunt").
+   Paste the 16 characters, without spaces, as both `IMAP_PASSWORD` and `SMTP_PASSWORD` in `.env`
+   on the server. Never send it in chat
+
+If the App passwords page says the setting is not available, the account is enrolled in
+Advanced Protection or only allows security keys; ask me and I will switch the agent to Gmail OAuth.
 
 Reading is read-only (`BODY.PEEK`): the agent never deletes, moves or marks mail as read.
 
