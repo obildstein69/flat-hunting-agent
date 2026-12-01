@@ -5,7 +5,11 @@ name: agent
 on:
   schedule:
     - cron: "7,37 * * * *"   # every 30 min, off the busy top of the hour
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "tick (normal run) or audit (data quality report, sends and saves nothing)"
+        default: tick
 
 concurrency:
   group: agent
@@ -58,10 +62,11 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           AI_MONTHLY_CAP_USD: ${{ vars.AI_MONTHLY_CAP_USD || '10' }}
           FLATHUNT_LOG_LEVEL: WARNING   # run logs are public in a public repository: counts only
-        run: flathunt tick --listen 45
+        run: |
+          if [ "${{ inputs.mode }}" = "audit" ]; then flathunt audit; else flathunt tick --listen 45; fi
 
       - name: Save state
-        if: always()
+        if: always() && inputs.mode != 'audit'
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
         run: scripts/state.sh save

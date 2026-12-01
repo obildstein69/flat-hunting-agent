@@ -49,6 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("backup", help="write a compressed copy of the database")
     p.add_argument("--dir", default="data/backups")
     sub.add_parser("stats", help="database and source health summary")
+    sub.add_parser("audit", help="how often each rating fact is found, per source")
     args = ap.parse_args(argv)
 
     if args.cmd == "tick":
@@ -169,6 +170,10 @@ def main(argv: list[str] | None = None) -> int:
         for old in sorted(d.glob("flathunt-*.db.gz"))[:-14]:
             old.unlink()
         print(f"wrote {out}")
+    elif args.cmd == "audit":
+        from .audit import report
+
+        print(report(conn))
     elif args.cmd == "stats":
         for r in conn.execute("SELECT phase1_verdict, COUNT(*) n FROM properties GROUP BY phase1_verdict"):
             print(f"{r['phase1_verdict']}: {r['n']}")
