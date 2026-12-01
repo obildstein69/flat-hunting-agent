@@ -37,6 +37,11 @@ def score_and_alert(conn: sqlite3.Connection, settings: Settings, tg: Telegram |
     floorplan.fill_sizes(conn, criteria, settings.user_agent)  # free OCR of floor plans for flats with no size
     changed = rescore_changed(conn, criteria, transport)
     promising = {pid: s.total for pid, s, _ in changed if not s.hard_fail and s.total >= 5.0}
+    # Flats ruled out only because nothing gives their size: let Claude estimate it from the photos
+    size_only = ("size not given", "size and number of bedrooms unknown")
+    for pid, s, _ in changed:
+        if s.hard_fail and all(h.startswith(size_only) for h in s.hard_fail):
+            promising.setdefault(pid, 6.0)
     if promising:
         enriched = enrich.enrich(conn, list(promising), promising)
         if enriched:
