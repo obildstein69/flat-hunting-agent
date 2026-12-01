@@ -130,12 +130,20 @@ def _log(conn: sqlite3.Connection, pid: int | None, kind: str, score: float | No
     conn.commit()
 
 
-def eligible(conn: sqlite3.Connection) -> list[tuple[int, float, str]]:
+# A flat is "new to the market" when at least one of its listings appeared after that
+# source's first successful run. Listings found on a source's first run were already on
+# the market (the backlog) and are never alerted as new; /top still shows them.
+FRESH_SQL = """EXISTS (SELECT 1 FROM listings l WHERE l.property_id = p.id
+                 AND l.first_seen_at > (SELECT MIN(r.finished_at) FROM source_runs r WHERE r.source_id = l.source_id AND r.ok = 1))"""
+
+
+def eligible(conn: sqlite3.Connection, fresh_only: bool = True) -> list[tuple[int, float, str]]:
     """(property id, score, confidence) for live flats worth showing, best first."""
     rows = conn.execute(
-        """SELECT p.id, s.total, s.confidence FROM properties p
+        f"""SELECT p.id, s.total, s.confidence FROM properties p
            JOIN scores s ON s.id = (SELECT id FROM scores WHERE property_id = p.id ORDER BY id DESC LIMIT 1)
-           WHERE p.current_status NOT IN ('let_agreed', 'removed') OR p.current_status IS NULL
+           WHERE (p.current_status NOT IN ('let_agreed', 'removed') OR p.current_status IS NULL)
+           {"AND " + FRESH_SQL if fresh_only else ""}
            ORDER BY s.total DESC"""
     ).fetchall()
     out = []

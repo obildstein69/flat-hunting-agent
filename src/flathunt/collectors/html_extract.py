@@ -30,7 +30,7 @@ def find_coordinates(html: str) -> tuple[float, float] | None:
     patterns = [
         r'\\?"latitude\\?"\s*:\s*\\?"?(-?\d+\.\d+)\\?"?\s*,\s*\\?"longitude\\?"\s*:\s*\\?"?(-?\d+\.\d+)',
         r'data-lat(?:itude)?=["\'](-?\d+\.\d+)["\'][^>]*?data-(?:lng|lon|long|longitude)=["\'](-?\d+\.\d+)',
-        r'\blat(?:itude)?["\']?\s*[:=]\s*["\']?(51\.\d{3,})["\']?\s*,\s*["\']?(?:lng|lon|long|longitude)["\']?\s*[:=]\s*["\']?(-?0\.\d{3,})',
+        r'\blat(?:itude)?["\']?\s*[:=]\s*["\']?(51\.\d{3,})["\']?\s*,\s*["\']?(?:lng|lon|long|lang|longitude)["\']?\s*[:=]\s*["\']?(-?0\.\d{3,})',
         r'[?&](?:q|ll|center|query|destination)=(51\.\d{3,})(?:,|%2C)\s*(-?0\.\d{3,})',
         r'@(51\.\d{3,}),(-?0\.\d{3,})',
         r'LatLng\(\s*(51\.\d{3,})\s*,\s*(-?0\.\d{3,})\s*\)',
@@ -117,6 +117,32 @@ def clean_text(soup: BeautifulSoup) -> str:
     return re.sub(r"\s+", " ", text)
 
 
+def _crm_record(html: str, external_id: str) -> dict[str, str]:
+    """Agency sites built on Starberry/Nurtur embed each property as (escaped) JSON, with
+    similar properties alongside. Read this property's record: floor plan and negotiator."""
+    if not external_id:
+        return {}
+    h = html.replace('\\"', '"').replace("\\/", "/")
+    i = h.find(f'"crm_id":"{external_id.upper()}"')
+    if i < 0:
+        i = h.find(f'"crm_id":"{external_id}"')
+    if i < 0:
+        return {}
+    nxt = h.find('"crm_id":"', i + 10)
+    rec = h[i: nxt if nxt > 0 else i + 40000]
+    out: dict[str, str] = {}
+    m = re.search(r'"floorplan":\[\{[^\]]*?"url":"(https?://[^"]+)"', rec)
+    if m:
+        out["floorplan"] = m.group(1)
+    m = re.search(r'"crm_negotiator_details":\{([^}]*)\}', rec)
+    if m:
+        for key, field in (("email", "email"), ("mobile_phone", "mobile"), ("work_phone", "work_phone")):
+            v = re.search(rf'"{key}":"([^"]+)"', m.group(1))
+            if v:
+                out[field] = v.group(1)
+    return out
+
+
 def parse_detail(html: str, url: str, source_id: str, external_id: str) -> ListingCandidate:
     soup = BeautifulSoup(html, "lxml")
     c = ListingCandidate(source_id=source_id, external_id=external_id, url=url)
@@ -137,17 +163,35 @@ def parse_detail(html: str, url: str, source_id: str, external_id: str) -> Listi
     if og.get("og:image"):
         images.append(urljoin(url, og["og:image"]))
     floorplans = []
+    brochures = []
     for img in soup.find_all(["img", "a"]):
         src = img.get("src") or img.get("data-src") or img.get("href") or ""
         label = " ".join([src, img.get("alt") or "", img.get("title") or "", img.get_text(" ") if img.name == "a" else ""]).lower()
         if not src or src.startswith("data:"):
             continue
-        if re.search(r"floor[\s_-]?plan", label) and re.search(r"\.(jpe?g|png|gif|webp|pdf)(\?|$)", src, re.I):
+        # Floor plans often sit in a modal or gallery tab whose class/id says so
+        context = " ".join(" ".join(p.get("class") or []) + " " + (p.get("id") or "") for p in list(img.parents)[:5]).lower()
+        if (re.search(r"floor[\s_-]?plan|/flp_|_flp\b", label) or re.search(r"floor[\s_-]?plan", context)) and \
+                re.search(r"\.(jpe?g|png|gif|webp|pdf)(\?|$)", src, re.I):
             floorplans.append(urljoin(url, src))
+        elif img.name == "a" and re.search(r"brochure|particulars", label) and re.search(r"\.pdf(\?|$)", src, re.I):
+            brochures.append(urljoin(url, src))  # agents' brochures usually print the floor area
         elif img.name == "img" and re.search(r"\.(jpe?g|webp|png)(\?|$)", src, re.I) and not re.search(r"logo|icon|sprite|avatar|badge", label):
             images.append(urljoin(url, src))
-    c.set("image_urls", list(dict.fromkeys(images))[:20])
-    c.set("floorplan_urls", list(dict.fromkeys(floorplans))[:5])
+    for bg in re.findall(r"background-image:\s*url\(['\"]?([^'\")]+\.(?:jpe?g|webp|png))", html, re.I):
+        if not re.search(r"logo|icon|sprite|banner|header", bg, re.I):
+            images.append(urljoin(url, bg))
+    crm = _crm_record(html, external_id)
+    if crm.get("floorplan"):
+        floorplans.insert(0, crm["floorplan"])
+    c.set("image_urls", [u for u in dict.fromkeys(images) if u not in floorplans][:20])
+    c.set("floorplan_urls", list(dict.fromkeys(floorplans + brochures))[:5])
+    c.raw["detail_fetched"] = True
+    for a in soup.find_all("a", href=True):
+        m = re.search(r"(?:wa\.me/|whatsapp\.com/send/?\?phone=)(\+?\d{10,13})", a["href"])
+        if m:
+            c.raw["agent_whatsapp"] = m.group(1)
+            break
 
     emails = []
     for a in soup.find_all("a", href=True):
@@ -155,6 +199,8 @@ def parse_detail(html: str, url: str, source_id: str, external_id: str) -> Listi
             addr = a["href"][7:].split("?")[0].strip()
             if re.fullmatch(r"[^@\s<>]+@[^@\s<>]+\.[a-z]{2,}", addr, re.I) and addr.lower() not in emails:
                 emails.append(addr.lower())
+    if crm.get("email") and crm["email"].lower() not in emails:
+        emails.insert(0, crm["email"].lower())  # the negotiator handling this flat
     if emails:
         c.raw["agent_emails"] = emails[:3]
     phones = []
@@ -163,8 +209,11 @@ def parse_detail(html: str, url: str, source_id: str, external_id: str) -> Listi
             num = re.sub(r"[^\d+]", "", a["href"][4:])
             if 10 <= len(num.lstrip("+")) <= 13 and num not in phones:
                 phones.append(num)
+    for k in ("mobile", "work_phone"):
+        if crm.get(k):
+            phones.insert(0, re.sub(r"[^\d+]", "", crm[k]))
     if phones:
-        c.raw["agent_phones"] = phones[:3]
+        c.raw["agent_phones"] = list(dict.fromkeys(phones))[:3]
 
     text = clean_text(soup)
     # Focus on the text from the heading onwards; listing pages often show

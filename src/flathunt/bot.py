@@ -111,7 +111,7 @@ def _handle_command(conn: sqlite3.Connection, settings: Settings, tg: Telegram, 
     if cmd in ("/start", "/help"):
         tg.send(HELP)
     elif cmd == "/top":
-        rows = eligible(conn)[:8]
+        rows = eligible(conn, fresh_only=False)[:8]
         if not rows:
             tg.send("No live flats above 5/10 right now.")
         for pid, _, _ in rows:

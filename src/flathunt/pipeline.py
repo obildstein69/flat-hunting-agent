@@ -145,6 +145,31 @@ def _event(conn: sqlite3.Connection, stats: IngestStats, property_id: int, listi
     stats.events.append((kind, property_id))
 
 
+# Facts some runs read from a detail page and others don't (index-only runs):
+# keep the last known value so the listing doesn't look changed every run.
+_CARRY = ("description", "floor", "available_from", "furnishing", "floorplan_urls", "size_sqm", "size_sqft", "bathrooms")
+_CARRY_RAW = ("agent_emails", "agent_phones", "agent_whatsapp", "detail_fetched")
+
+
+def _carry_forward(conn: sqlite3.Connection, listing_id: int, c: ListingCandidate) -> None:
+    row = conn.execute("SELECT data FROM listing_snapshots WHERE listing_id = ? ORDER BY id DESC LIMIT 1", (listing_id,)).fetchone()
+    if not row:
+        return
+    old = json.loads(row["data"])
+    for k in _CARRY:
+        if not getattr(c, k, None) and old.get(k):
+            setattr(c, k, old[k])
+            if old.get("evidence", {}).get(k):
+                c.evidence.setdefault(k, old["evidence"][k])
+    if len(old.get("image_urls") or []) > len(c.image_urls or []):
+        c.image_urls = old["image_urls"]
+    feats = set(c.features or []) | set(old.get("features") or [])
+    c.features = sorted(feats)
+    for k in _CARRY_RAW:
+        if k in (old.get("raw") or {}) and k not in c.raw:
+            c.raw[k] = old["raw"][k]
+
+
 def ingest(
     conn: sqlite3.Connection,
     c: ListingCandidate,
@@ -165,6 +190,9 @@ def ingest(
     existing_listing = conn.execute(
         "SELECT * FROM listings WHERE source_id = ? AND external_id = ?", (c.source_id, c.external_id)
     ).fetchone()
+
+    if existing_listing is not None:
+        _carry_forward(conn, existing_listing["id"], c)
 
     photo_hash = None
     if existing_listing is None and photo_hasher and c.image_urls:
@@ -300,6 +328,17 @@ def mark_removed(conn: sqlite3.Connection, source_id: str, seen: set[str], stats
             conn.execute("UPDATE properties SET current_status = 'removed' WHERE id = ?", (r["property_id"],))
         count += 1
     return count
+
+
+def needs_detail_fn(conn: sqlite3.Connection) -> Callable[[str, str], bool]:
+    """True when a listing's detail page has never been read (new, or collected before details were read)."""
+    def fn(source_id: str, external_id: str) -> bool:
+        row = conn.execute(
+            """SELECT s.data FROM listings l JOIN listing_snapshots s ON s.listing_id = l.id
+               WHERE l.source_id = ? AND l.external_id = ? ORDER BY s.id DESC LIMIT 1""", (source_id, external_id)).fetchone()
+        return row is None or not (json.loads(row["data"]).get("raw") or {}).get("detail_fetched")
+
+    return fn
 
 
 def hours_since_fetch_fn(conn: sqlite3.Connection) -> Callable[[str, str], float | None]:

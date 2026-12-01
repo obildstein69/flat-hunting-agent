@@ -27,6 +27,8 @@ class CollectContext:
     # (source_id, external_id) -> hours since the listing was last fetched in detail,
     # or None if never seen. Lets collectors skip detail pages fetched recently.
     hours_since_fetch: Callable[[str, str], float | None]
+    # (source_id, external_id) -> True if its detail page has never been read
+    needs_detail: Callable[[str, str], bool] = lambda s, e: True
 
 
 class Collector:

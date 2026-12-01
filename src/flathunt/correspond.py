@@ -102,6 +102,10 @@ def contact_channels(conn: sqlite3.Connection, settings: Settings, pid: int) -> 
         if isinstance(entry, str):
             entry = {"email": entry}
         entry = entry or {}
+        # A WhatsApp link on the agent's own page works even for an office line (WhatsApp Business)
+        if raw.get("agent_whatsapp"):
+            d = re.sub(r"\D", "", raw["agent_whatsapp"])
+            out["whatsapp"] = out["whatsapp"] or ("44" + d[1:] if d.startswith("0") else d)
         for num in [entry.get("whatsapp") or ""] + list(raw.get("agent_phones") or []):
             out["whatsapp"] = out["whatsapp"] or _uk_mobile(num)
         out["email"] = out["email"] or next(iter(raw.get("agent_emails") or []), None) or entry.get("email") or None

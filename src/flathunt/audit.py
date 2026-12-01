@@ -67,7 +67,7 @@ def report(conn: sqlite3.Connection, samples: int = 4) -> str:
         out.append("  size evidence (merged): " + ", ".join(f"{k} {v}" for k, v in ev.most_common()))
         for s_ in suspicious[:5]:
             out.append("  CHECK " + s_)
-        for r in inside[:samples]:
+        for r in (inside or items)[:samples]:
             d = json.loads(r["data"])
             out.append(f"  sample {r['url']}\n    rent_pcm={d.get('rent_pcm')} rent_pw={d.get('rent_pw')} size_sqm={d.get('size_sqm')} "
                        f"beds={d.get('bedrooms')} floor={d.get('floor')} avail={d.get('available_from')} status={d.get('status')} "

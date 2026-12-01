@@ -112,9 +112,24 @@ def test_all_in_bills_cap(env):
     assert s.hard_fail and "all-in" in s.hard_fail[0]
 
 
+def _first_run_done(conn, source_id="hdwe"):
+    conn.execute("INSERT INTO source_runs(source_id, started_at, finished_at, ok) VALUES (?, ?, ?, 1)",
+                 (source_id, "2026-11-30T00:00:00+00:00", "2026-11-30T00:05:00+00:00"))
+
+
+def test_backlog_is_not_alerted(env, settings):
+    conn, crit, b = env
+    ingest(conn, good_flat(), b, crit, IngestStats())  # seen on the source's first run
+    conn.execute("INSERT INTO source_runs(source_id, started_at, finished_at, ok) VALUES ('hdwe', ?, ?, 1)",
+                 (dbm.utcnow(), "2999-01-01T00:00:00+00:00"))
+    rescore_changed(conn, crit, Transport(None))
+    assert notify.eligible(conn) == [] and notify.eligible(conn, fresh_only=False)
+
+
 def test_instant_alert_card_layout(env, settings):
     conn, crit, b = env
     dbm.upsert_organisation(conn, "Howard de Walden Estate", "estate", 1)
+    _first_run_done(conn)
     ingest(conn, good_flat(), b, crit, IngestStats())
     rescore_changed(conn, crit, Transport(None))
     tg = FakeTelegram()
@@ -334,3 +349,31 @@ def test_spend_notices(env, monkeypatch):
     with pytest.raises(ai.SpendCapReached):
         ai._call(conn, ai.SONNET, "t", [], {}, 800, 9000)
     assert "reached this month's $10 limit" in ai.spend_notice(conn)
+
+
+def test_detail_extras_floorplans_negotiator_whatsapp():
+    from flathunt.collectors.html_extract import parse_detail
+
+    portico = ('<html><h1>4 bedroom apartment, Maddox Street W1S</h1><p>£15,000 pcm</p><script>var d="{\\"crm_id\\":\\"PBL250030\\",'
+               '\\"floorplan\\":[{\\"id\\":1,\\"url\\":\\"https://cdn.x/FLP_a_original.jpg\\"}],\\"crm_negotiator_details\\":'
+               '{\\"email\\":\\"h.garside@portico.com\\",\\"mobile_phone\\":\\"07917668328\\"}}'
+               ',{\\"crm_id\\":\\"PBL999\\",\\"floorplan\\":[{\\"url\\":\\"https://cdn.x/FLP_other.jpg\\"}]}";</script></html>')
+    c = parse_detail(portico, "https://www.portico.com/x/pbl250030/", "portico", "pbl250030")
+    assert c.floorplan_urls == ["https://cdn.x/FLP_a_original.jpg"]
+    assert c.raw["agent_emails"][0] == "h.garside@portico.com" and "07917668328" in c.raw["agent_phones"]
+    dexters = ('<html><h1>Flat to rent, Great Cumberland Place W1H</h1><span>£1,731 Pw / £7,500 Pcm</span>'
+               '<div id="floorplan-modal"><div class="floorplan-image"><img src="https://cdn.x/property_image.940x/fp1.jpg"></div></div>'
+               '<a class="btn" href="http://images.portalimages.com/b/brochure.pdf">Brochure</a></html>')
+    c = parse_detail(dexters, "https://www.dexters.co.uk/x/288359", "dexters_central", "288359")
+    assert c.floorplan_urls == ["https://cdn.x/property_image.940x/fp1.jpg", "http://images.portalimages.com/b/brochure.pdf"]
+    hdwe = ('<html><h1>Marylebone High Street</h1><p>A second floor flat with wooden flooring throughout.</p>'
+            '<div style="background-image: url(\'/images/mfiles/262445-3.jpg\');"></div><a href="/images/mfiles/262444-1.pdf">Floorplan</a>'
+            '<a href="/images/mfiles/620615-2.pdf">EPC</a></html>')
+    c = parse_detail(hdwe, "https://www.hdwe.co.uk/item/2661", "hdwe", "2661")
+    assert c.floorplan_urls == ["https://www.hdwe.co.uk/images/mfiles/262444-1.pdf"]
+    assert "https://www.hdwe.co.uk/images/mfiles/262445-3.jpg" in c.image_urls and c.floor == "2"
+    glp = ('<html><h1>3 Bedroom Mews, Bingham Place, Marylebone, W1U</h1><p>£5,750 pw £24,917 pcm</p>'
+           '<script>{"lat":"51.5215709","lang":"-0.1534976"}</script>'
+           '<a href="https://api.whatsapp.com/send/?phone=442077344062&text&type=phone_number">WhatsApp</a></html>')
+    c = parse_detail(glp, "https://www.greaterlondonproperties.co.uk/x-560240/", "glp", "560240")
+    assert round(c.lat, 3) == 51.522 and c.raw["agent_whatsapp"] == "442077344062"
