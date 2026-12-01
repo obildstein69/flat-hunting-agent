@@ -60,6 +60,32 @@ def month_spend(conn: sqlite3.Connection) -> float:
     return float(row[0])
 
 
+def _get(conn: sqlite3.Connection, key: str) -> str | None:
+    r = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return r[0] if r else None
+
+
+def _set(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+    conn.commit()
+
+
+def spend_notice(conn: sqlite3.Connection) -> str | None:
+    """A Telegram message the first time each month spend passes 80%, and when the cap stops Claude."""
+    if not enabled():
+        return None
+    month = datetime.now(timezone.utc).strftime("%Y-%m")
+    spent, cap = month_spend(conn), monthly_cap()
+    if _get(conn, "ai_cap_hit") == month and _get(conn, "ai_cap_told") != month:
+        _set(conn, "ai_cap_told", month)
+        return (f"Claude has reached this month's ${cap:.0f} limit (${spent:.2f} spent), so I've stopped using it until the "
+                "1st. Flats are still found, rated and sent; sizes and condition are judged from the listing text only.")
+    if spent >= 0.8 * cap and _get(conn, "ai_warn_told") != month:
+        _set(conn, "ai_warn_told", month)
+        return f"Heads-up: Claude has used ${spent:.2f} of this month's ${cap:.0f} limit. It stops by itself at ${cap:.0f}."
+    return None
+
+
 def _cost(model: str, inp: int, out: int) -> float:
     pi, po = PRICES[model]
     return inp / 1e6 * pi + out / 1e6 * po
@@ -71,6 +97,7 @@ def _call(conn: sqlite3.Connection, model: str, purpose: str, content: list[dict
         raise SpendCapReached("AI disabled")
     worst_case = _cost(model, est_input_tokens, max_tokens)
     if month_spend(conn) + worst_case > monthly_cap():
+        _set(conn, "ai_cap_hit", datetime.now(timezone.utc).strftime("%Y-%m"))
         raise SpendCapReached(f"monthly cap ${monthly_cap():.2f} would be exceeded")
     import anthropic  # optional dependency
 

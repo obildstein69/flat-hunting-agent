@@ -48,6 +48,12 @@ def score_and_alert(conn: sqlite3.Connection, settings: Settings, tg: Telegram |
             rescore_changed(conn, criteria, transport)
     if tg and tg.configured and not bot.paused(conn):
         notify.send_instant(conn, tg)
+    if tg and tg.configured:
+        from . import ai
+
+        note = ai.spend_notice(conn)
+        if note:
+            tg.send(note)
 
 
 def cycle(settings: Settings, source: dict, tg: Telegram | None) -> None:

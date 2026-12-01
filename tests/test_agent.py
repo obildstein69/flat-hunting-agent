@@ -316,3 +316,21 @@ def test_digest_due_catches_up_after_delays(tmp_path):
     assert digest_due(conn, datetime(2026, 12, 2, 13, 7)) is None
     assert digest_due(conn, datetime(2026, 12, 2, 18, 40)) == "18:00"
     assert digest_due(conn, datetime(2026, 12, 3, 12, 7)) == "12:00"
+
+
+def test_spend_notices(env, monkeypatch):
+    from flathunt import ai
+
+    conn, _, _ = env
+    monkeypatch.setenv("AI_ENABLED", "true")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setenv("AI_MONTHLY_CAP_USD", "10")
+    assert ai.spend_notice(conn) is None
+    conn.execute("INSERT INTO ai_usage(created_at, model, purpose, input_tokens, output_tokens, cost_usd) VALUES (?,?,?,?,?,?)",
+                 (dbm.utcnow(), ai.SONNET, "t", 1, 1, 8.5))
+    assert "Heads-up" in ai.spend_notice(conn)
+    assert ai.spend_notice(conn) is None  # once a month
+    conn.execute("UPDATE ai_usage SET cost_usd = 9.99")
+    with pytest.raises(ai.SpendCapReached):
+        ai._call(conn, ai.SONNET, "t", [], {}, 800, 9000)
+    assert "reached this month's $10 limit" in ai.spend_notice(conn)
