@@ -19,7 +19,7 @@ from .db import dumps, utcnow
 from .geo.transport import Transport, TransportCheck
 from .models import ESTIMATED, INFERRED, STATED
 
-RULES_VERSION = "2026-12-02.2"
+RULES_VERSION = "2026-12-02.3"  # re-check flats whose AI check failed on 2 Dec
 
 # Your split (2026-12-01). "Not for us" feedback adjusts from here.
 DEFAULT_WEIGHTS = {
