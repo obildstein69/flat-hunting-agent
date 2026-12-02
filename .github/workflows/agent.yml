@@ -18,11 +18,12 @@ concurrency:
 
 permissions:
   contents: write            # to save the encrypted state branch
+  actions: write             # to queue the next run straight after this one
 
 jobs:
   tick:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -64,10 +65,27 @@ jobs:
           AI_MONTHLY_CAP_USD: ${{ vars.AI_MONTHLY_CAP_USD || '10' }}
           FLATHUNT_LOG_LEVEL: WARNING   # run logs are public in a public repository: counts only
         run: |
-          if [ "${{ inputs.mode }}" = "audit" ]; then flathunt audit; elif [ "${{ inputs.mode }}" = "selection" ]; then flathunt selection; else flathunt tick --listen 45; fi
+          if [ "${{ inputs.mode }}" = "audit" ]; then flathunt audit; elif [ "${{ inputs.mode }}" = "selection" ]; then flathunt selection; else flathunt tick --listen 1560; fi
 
       - name: Save state
         if: always() && inputs.mode != 'audit'
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
         run: scripts/state.sh save
+
+      # Each run stays on the line for ~26 minutes so button taps and commands are
+      # answered in seconds. Then it queues the next run straight away, so the
+      # agent keeps going even when GitHub's own timer is late or skips.
+      - name: Queue the next run
+        if: always() && github.ref == 'refs/heads/main' && (inputs.mode == '' || inputs.mode == 'tick')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          others=$(gh api "repos/${{ github.repository }}/actions/workflows/agent.yml/runs?per_page=10" \
+            --jq '[.workflow_runs[] | select(.status != "completed" and .id != ${{ github.run_id }})] | length')
+          if [ "$others" = "0" ]; then
+            gh api -X POST "repos/${{ github.repository }}/actions/workflows/agent.yml/dispatches" -f ref=main -f 'inputs[mode]=tick'
+          else
+            echo "Next run already queued"
+          fi
+
