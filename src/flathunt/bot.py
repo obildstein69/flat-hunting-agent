@@ -18,7 +18,7 @@ from .telegram import Telegram
 log = logging.getLogger(__name__)
 
 HELP = (
-    "Commands:\n/top - best live flats\n/shortlist - flats you shortlisted\n/status - sources and spend\n/pause and /resume - stop or restart alerts\n"
+    "Commands:\n/today - new flats above 6/10 from the last 24 hours\n/top - best live flats\n/shortlist - flats you shortlisted\n/status - sources and spend\n/pause and /resume - stop or restart alerts\n"
     "/weights - current scoring weights\n/help - this list\n\n"
     "Buttons: Enquire opens WhatsApp (or a Gmail draft, or the listing) with a message ready for you to send; "
     "Not for us hides the flat and asks why, so the ratings learn; Tell me more explains the rating "
@@ -134,6 +134,10 @@ def _handle_command(conn: sqlite3.Connection, settings: Settings, tg: Telegram, 
     elif cmd == "/resume":
         _set_meta(conn, "paused", "0")
         tg.send("Alerts back on.")
+    elif cmd == "/today":
+        from .notify import send_selection
+
+        send_selection(conn, tg)
     elif cmd == "/shortlist":
         rows = conn.execute(
             """SELECT DISTINCT f.property_id FROM feedback f JOIN properties p ON p.id = f.property_id

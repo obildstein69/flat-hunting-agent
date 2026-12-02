@@ -190,6 +190,23 @@ def digest_title(label: str, now: datetime | None = None) -> str:
     return f"{now:%d/%m} - {hour} update"
 
 
+def send_selection(conn: sqlite3.Connection, tg: Telegram, hours: int = 24, limit: int = 10) -> int:
+    """Re-send the flats above the bar that came in over the last `hours`, best first."""
+    from zoneinfo import ZoneInfo
+
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    recent = {r["id"] for r in conn.execute("SELECT id FROM properties WHERE first_seen_at >= ?", (since,))}
+    rows = [r for r in eligible(conn, fresh_only=False) if r[0] in recent][:limit]
+    now = datetime.now(ZoneInfo("Europe/London"))
+    if not rows:
+        tg.send(f"<b>{now:%d/%m} - Selection of the day</b>\nNo new flats above 6/10 in the last {hours} hours. /top shows the best live ones.")
+        return 0
+    tg.send(f"<b>{now:%d/%m} - Selection of the day: {len(rows)} flat{'s' if len(rows) != 1 else ''} above 6/10</b>")
+    for pid, _total, _conf in rows:
+        send_property(conn, tg, pid)
+    return len(rows)
+
+
 def send_digest(conn: sqlite3.Connection, tg: Telegram, label: str) -> int:
     new = [(pid, t, c) for pid, t, c in eligible(conn) if not _already_sent(conn, pid)]
     changes = pending_changes(conn)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 import signal
 import sqlite3
 import threading
@@ -163,9 +164,9 @@ def tick(slack_minutes: int = 10, listen_seconds: int = 0) -> dict:
     tg = Telegram()
     summary = {"sources": 0, "failed": 0, "updates": 0, "digest": None}
 
-    def telegram_updates(timeout: int = 0) -> None:
+    def telegram_updates(timeout: int = 0) -> bool:
         if not tg.configured:
-            return
+            return False
         off = _meta(conn, "tg_offset")
         try:
             for upd in tg.get_updates(int(off) if off else None, timeout=timeout):
@@ -175,7 +176,22 @@ def tick(slack_minutes: int = 10, listen_seconds: int = 0) -> dict:
                 summary["updates"] += 1
         except Exception as exc:
             log.warning("Telegram updates failed: %s", type(exc).__name__)
+            return False
+        return True
 
+    def maybe_digest() -> None:
+        label = digest_due(conn, datetime.now(ZoneInfo(LONDON)))
+        if label and tg.configured:
+            if not bot.paused(conn):
+                notify.send_digest(conn, tg, label)
+            today = datetime.now(ZoneInfo(LONDON)).date().isoformat()
+            bot._set_meta(conn, f"digest_{label}", today)
+            if label == "18:00":
+                bot._set_meta(conn, "digest_12:00", today)
+            conn.commit()
+            summary["digest"] = label
+
+    started = time.monotonic()
     try:
         telegram_updates()
         now = datetime.now(timezone.utc)
@@ -189,17 +205,18 @@ def tick(slack_minutes: int = 10, listen_seconds: int = 0) -> dict:
         score_and_alert(conn, settings, tg if tg.configured else None)
         if tg.configured and os.environ.get("SMTP_HOST"):
             bot.process_replies(conn, settings, tg)
-        label = digest_due(conn, datetime.now(ZoneInfo(LONDON)))
-        if label and tg.configured:
-            if not bot.paused(conn):
-                notify.send_digest(conn, tg, label)
-            today = datetime.now(ZoneInfo(LONDON)).date().isoformat()
-            bot._set_meta(conn, f"digest_{label}", today)
-            if label == "18:00":
-                bot._set_meta(conn, "digest_12:00", today)
-            conn.commit()
-            summary["digest"] = label
-        telegram_updates(timeout=min(listen_seconds, 50))
+        maybe_digest()
+        # Stay on the line for button taps and commands so they are answered in seconds
+        deadline = started + listen_seconds
+        while True:
+            remaining = int(deadline - time.monotonic())
+            if remaining <= 0:
+                break
+            maybe_digest()  # 12pm and 6pm updates go out on time even mid-listen
+            if not telegram_updates(timeout=min(remaining, 50)):
+                if not tg.configured:
+                    break
+                time.sleep(min(remaining, 10))
         bot._set_meta(conn, "last_tick_at", utcnow())
         conn.commit()
     finally:
