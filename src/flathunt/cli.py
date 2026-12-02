@@ -40,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("parse-email", help="parse a saved portal alert (.eml) and print the listings")
     p.add_argument("file")
     sub.add_parser("digest", help="send the Telegram digest now")
+    p = sub.add_parser("selection", help="send the flats above 6/10 from the last 24 hours to Telegram")
+    p.add_argument("--hours", type=int, default=24)
     sub.add_parser("test-telegram", help="send a test message to the Telegram chat")
     sub.add_parser("fetch-geodata", help="download Tube tunnel and main road geometry from OpenStreetMap")
     p = sub.add_parser("boundary-map", help="write an HTML map of the search boundary")
@@ -124,6 +126,11 @@ def main(argv: list[str] | None = None) -> int:
         from .telegram import Telegram
 
         print(f"{send_digest(conn, Telegram(), 'Manual')} new flats sent")
+    elif args.cmd == "selection":
+        from .notify import send_selection
+        from .telegram import Telegram
+
+        print(f"{send_selection(conn, Telegram(), args.hours)} flats sent")
     elif args.cmd == "test-telegram":
         from .telegram import Telegram
 

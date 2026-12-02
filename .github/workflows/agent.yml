@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "tick (normal run) or audit (data quality report, sends and saves nothing)"
+        description: "tick (normal run), selection (re-send the last 24 hours' flats above 6/10) or audit (data quality report, sends and saves nothing)"
         default: tick
 
 concurrency:
@@ -64,7 +64,7 @@ jobs:
           AI_MONTHLY_CAP_USD: ${{ vars.AI_MONTHLY_CAP_USD || '10' }}
           FLATHUNT_LOG_LEVEL: WARNING   # run logs are public in a public repository: counts only
         run: |
-          if [ "${{ inputs.mode }}" = "audit" ]; then flathunt audit; else flathunt tick --listen 45; fi
+          if [ "${{ inputs.mode }}" = "audit" ]; then flathunt audit; elif [ "${{ inputs.mode }}" = "selection" ]; then flathunt selection; else flathunt tick --listen 45; fi
 
       - name: Save state
         if: always() && inputs.mode != 'audit'

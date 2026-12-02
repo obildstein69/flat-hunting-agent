@@ -446,3 +446,13 @@ def test_tracking_links_are_followed(monkeypatch):
     html = '<div><a href="https://track.example/c/abc"><img src="x.jpg"></a><p>£3,500 pcm, 2 bedroom flat, Harley Street, London W1G</p></div>'
     [c] = email_alerts.parse_alert_html(email_alerts.resolve_tracking_links(html))
     assert c.external_id == "171234567" and c.rent_pcm == 3500 and c.bedrooms == 2
+
+
+def test_selection_of_the_day(env, settings):
+    conn, crit, b = env
+    ingest(conn, good_flat(), b, crit, IngestStats())
+    rescore_changed(conn, crit, Transport(None))
+    tg = FakeTelegram()
+    assert notify.send_selection(conn, tg) == 1
+    assert "Selection of the day: 1 flat above 6/10" in tg.sent[0][0]
+    assert tg.sent[1][1][-1][0][0] == "Not for us"
