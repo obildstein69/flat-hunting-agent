@@ -14,9 +14,9 @@ from .config import Settings
 from .db import utcnow
 from .dedup import dhash
 from .geo.boundary import load_boundary
-from .geo.geocode import geocode_postcode
+from .geo.geocode import geocode_postcode, geocode_street
 from .http import PoliteClient
-from .pipeline import IngestStats, hours_since_fetch_fn, ingest, mark_removed, touch_seen
+from .pipeline import IngestStats, hours_since_fetch_fn, needs_detail_fn, ingest, mark_removed, touch_seen
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +54,9 @@ def run_source(conn: sqlite3.Connection, settings: Settings, source: dict[str, A
     def geocoder(pc: str):
         return geocode_postcode(conn, pc)
 
+    def street_geocoder(street: str, district: str):
+        return geocode_street(conn, street, district, settings.user_agent)
+
     def photo_hasher(url: str) -> str | None:
         try:
             r = client.get(url, retries=0)
@@ -66,13 +69,13 @@ def run_source(conn: sqlite3.Connection, settings: Settings, source: dict[str, A
         collector = build(source)
         if isinstance(collector, ImapAlertCollector):
             collector.processed = {r[0] for r in conn.execute("SELECT message_id FROM processed_emails")}
-        ctx = CollectContext(client=client, hours_since_fetch=hours_since_fetch_fn(conn))
+        ctx = CollectContext(client=client, hours_since_fetch=hours_since_fetch_fn(conn), needs_detail=needs_detail_fn(conn))
         result = collector.collect(ctx)
         notes.extend(result.notes)
         hasher = photo_hasher if source.get("photo_dedup", True) and collector.kind != "imap_alerts" else None
         for cand in result.candidates:
             try:
-                ingest(conn, cand, boundary, criteria, stats, geocoder=geocoder, photo_hasher=hasher)
+                ingest(conn, cand, boundary, criteria, stats, geocoder=geocoder, photo_hasher=hasher, street_geocoder=street_geocoder)
                 conn.commit()
             except Exception:
                 conn.rollback()

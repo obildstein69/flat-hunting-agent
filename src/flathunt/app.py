@@ -12,7 +12,7 @@ from datetime import datetime
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from . import bot, enrich, notify
+from . import bot, enrich, floorplan, notify
 from .config import Settings, get_settings
 from .db import connect, init_db, sync_sources
 from .geo.transport import load_transport
@@ -34,14 +34,26 @@ def transport_for(settings: Settings):
 def score_and_alert(conn: sqlite3.Connection, settings: Settings, tg: Telegram | None) -> None:
     criteria = settings.criteria
     transport = transport_for(settings)
+    floorplan.fill_sizes(conn, criteria, settings.user_agent)  # free OCR of floor plans for flats with no size
     changed = rescore_changed(conn, criteria, transport)
     promising = {pid: s.total for pid, s, _ in changed if not s.hard_fail and s.total >= 5.0}
+    # Flats ruled out only because nothing gives their size: let Claude estimate it from the photos
+    size_only = ("size not given", "size and number of bedrooms unknown")
+    for pid, s, _ in changed:
+        if s.hard_fail and all(h.startswith(size_only) for h in s.hard_fail):
+            promising.setdefault(pid, 6.0)
     if promising:
         enriched = enrich.enrich(conn, list(promising), promising)
         if enriched:
             rescore_changed(conn, criteria, transport)
     if tg and tg.configured and not bot.paused(conn):
         notify.send_instant(conn, tg)
+    if tg and tg.configured:
+        from . import ai
+
+        note = ai.spend_notice(conn)
+        if note:
+            tg.send(note)
 
 
 def cycle(settings: Settings, source: dict, tg: Telegram | None) -> None:

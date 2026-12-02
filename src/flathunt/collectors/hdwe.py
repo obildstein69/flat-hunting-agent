@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+import logging
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
 from .. import normalise as n
-from ..models import STATED, STATUS_AVAILABLE, STATUS_UNDER_OFFER, ListingCandidate
+from ..models import INFERRED, STATED, STATUS_AVAILABLE, STATUS_UNDER_OFFER, ListingCandidate
+from .html_extract import parse_detail
 from .base import CollectContext, CollectResult, Collector, register
 
 # Status codes seen on the site (2026-11-30): 0 = Available, 2 = Under offer
+log = logging.getLogger(__name__)
+
 STATUS_CODES = {"0": STATUS_AVAILABLE, "1": STATUS_UNDER_OFFER, "2": STATUS_UNDER_OFFER}
 
 
@@ -68,4 +72,27 @@ class HdweCollector(Collector):
         url = self.source["url"]
         r = ctx.client.get(url)
         cands = parse_index(r.text, url, self.source_id)
+        # The index has price, size and bedrooms; the flat's own page adds the description
+        # (condition, floor), all photos and the floor plan. Read it once per flat.
+        budget = int(self.source.get("max_detail_pages", 15))
+        for c in cands:
+            if budget <= 0 or not ctx.needs_detail(self.source_id, c.external_id):
+                continue
+            budget -= 1
+            try:
+                merge_detail(c, parse_detail(ctx.client.get(c.url).text, c.url, self.source_id, c.external_id))
+            except Exception as exc:  # the index data is still good
+                log.warning("hdwe detail %s: %s", c.external_id, type(exc).__name__)
         return CollectResult(candidates=cands, seen_external_ids={c.external_id for c in cands}, complete=True)
+
+
+def merge_detail(c: ListingCandidate, d: ListingCandidate) -> None:
+    """Fill what the index lacks from the detail page, without overriding stated index facts."""
+    c.description = d.description or c.description
+    for k in ("floor", "available_from", "furnishing"):
+        if getattr(d, k) and not getattr(c, k):
+            c.set(k, getattr(d, k), d.evidence.get(k, INFERRED))
+    c.features = sorted(set(c.features or []) | set(d.features or []))
+    c.image_urls = list(dict.fromkeys((c.image_urls or []) + (d.image_urls or [])))[:20]
+    c.floorplan_urls = d.floorplan_urls or c.floorplan_urls
+    c.raw.update({k: v for k, v in d.raw.items() if k.startswith("agent_") or k == "detail_fetched"})

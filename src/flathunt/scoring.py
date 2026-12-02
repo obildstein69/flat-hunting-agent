@@ -19,17 +19,19 @@ from .db import dumps, utcnow
 from .geo.transport import Transport, TransportCheck
 from .models import ESTIMATED, INFERRED, STATED
 
-RULES_VERSION = "2026-12-01.1"
+RULES_VERSION = "2026-12-02.2"
 
+# Your split (2026-12-01). "Not for us" feedback adjusts from here.
 DEFAULT_WEIGHTS = {
-    "landlord": 0.25,
     "quality": 0.20,
-    "location": 0.15,
+    "size": 0.20,
     "value": 0.15,
-    "size": 0.10,
-    "quietness": 0.10,
-    "extras": 0.05,
+    "quietness": 0.15,
+    "landlord": 0.10,
+    "location": 0.10,
+    "extras": 0.10,
 }
+WEIGHTS_BASE = "2026-12-01b"  # change when DEFAULT_WEIGHTS change: learned weights restart from the new base
 
 # Monthly council tax by band, 2026/27 approximations (Westminster is among the
 # lowest in England, Camden among the higher). Label: estimated.
@@ -53,6 +55,37 @@ QUALITY_CUES = {
 }
 
 
+# Typical central London size by bedrooms, used only when nothing else gives a size
+TYPICAL_SQM_BY_BEDS = {1: 55, 2: 80, 3: 110, 4: 140}
+
+# Plain-English names for the quality cues above (shown in "Tell me more")
+QUALITY_LABELS = [
+    "recently refurbished", "high specification", "wooden floors", "underfloor heating", "air conditioning",
+    "bright, with good ceiling height", "period or mansion building", "good kitchen appliances", "en-suite",
+    "described as dated or compact", "looks like a student let or house share",
+]
+
+# How each criterion is named for people
+CRITERIA_NAMES = {
+    "landlord": "Landlord", "quality": "Condition", "location": "Location", "value": "Value for money",
+    "size": "Size", "quietness": "Quiet", "extras": "Extras",
+}
+
+
+# Telegram only gets flats rated above 6/10. When most facts are guessed
+# (Low confidence) the bar is 6.5 so thin listings do not slip through.
+SHARE_ABOVE = 6.0
+SHARE_LOW_CONFIDENCE_MIN = 6.5
+
+
+def worth_sharing(total: float | None, confidence: str | None) -> bool:
+    if total is None:
+        return False
+    if confidence == "Low":
+        return total >= SHARE_LOW_CONFIDENCE_MIN
+    return total > SHARE_ABOVE
+
+
 @dataclass
 class ScoreResult:
     total: float
@@ -64,13 +97,16 @@ class ScoreResult:
     all_in_pcm: float | None = None
     bills: dict[str, Any] = field(default_factory=dict)
     transport: dict[str, Any] = field(default_factory=dict)
+    explain: dict[str, str] = field(default_factory=dict)
+    landlord: str | None = None
+    landlord_tier: int | None = None
+    weights: dict[str, float] = field(default_factory=dict)
+    size_sqm: float | None = None
+    size_evidence: str | None = None
 
     @property
     def show(self) -> bool:
-        """Notify only above 5/10; low-confidence flats need 6.5 to avoid false positives."""
-        if self.hard_fail:
-            return False
-        return self.total >= 6.5 if self.confidence == "Low" else self.total > 5.0
+        return worth_sharing(self.total, self.confidence) and not self.hard_fail
 
 
 def council_for(district: str) -> str:
@@ -177,8 +213,19 @@ def score_property(
             hard.append(f"estimated all-in £{all_in:,.0f} pcm over £{budget['max_all_in_pcm']:,}")
     if prop["boundary_status"] in ("outside", "edgware_buffer"):
         hard.append("outside search area" if prop["boundary_status"] == "outside" else "within 100 m of Edgware Road")
-    if size is not None and size_ev in (STATED, INFERRED) and size < criteria["size"]["min_sqm"]:
-        hard.append(f"{size:.0f} sqm under {criteria['size']['min_sqm']} sqm")
+    min_sqm = criteria["size"]["min_sqm"]
+    if size is not None and size < min_sqm:
+        hard.append(f"{size:.0f} sqm under {min_sqm} sqm" + (" (estimated)" if size_ev == ESTIMATED else ""))
+    if size is None:
+        # No size in the listing, on the floor plan or from the photos: fall back on the
+        # number of bedrooms, and only let through flats that are very likely 70 sqm+
+        guess = TYPICAL_SQM_BY_BEDS.get(min(beds, 4)) if beds else None
+        if guess is None:
+            hard.append("size and number of bedrooms unknown")
+        elif guess < min_sqm:
+            hard.append(f"size not given, and a {beds}-bedroom flat is usually under {min_sqm} sqm")
+        else:
+            size, size_ev = float(guess), ESTIMATED
     if beds is not None and beds < criteria["bedrooms"]["min"]:
         hard.append("studio")
     if "short_let" in features:
@@ -199,33 +246,44 @@ def score_property(
         hit = next(n for n in tier1_names if n.split()[0] in text)
         tier, landlord_name = 1, hit.title()
         reasons.append(f"listing mentions {landlord_name} (inferred)")
+    explain: dict[str, str] = {}
     if tier == 1:
         s_landlord = 9.5
         reasons.append(f"institutional landlord: {landlord_name}")
+        explain["landlord"] = f"{landlord_name}, one of the big London estates"
     elif tier == 2:
         s_landlord = 7.5
+        explain["landlord"] = f"{landlord_name}, a professional landlord"
     elif re.search(r"\b(?:managed by|management by) (?:the )?(?:landlord|agent|estate)\b|\bprofessionally managed\b", text):
         s_landlord = 6.0
+        explain["landlord"] = "professionally managed"
     else:
         s_landlord = 4.5
         unknowns += 1
+        explain["landlord"] = "private or unknown landlord"
 
     # ---------------- apartment quality ----------------
     s_quality = 5.5
-    for pat, delta in QUALITY_CUES.items():
+    cues = []
+    for (pat, delta), label in zip(QUALITY_CUES.items(), QUALITY_LABELS):
         if re.search(pat, text):
             s_quality += delta
+            cues.append(label)
     ai_quality = facts.get("ai_quality")
     if ai_quality is not None:
         s_quality = 0.3 * s_quality + 0.7 * float(ai_quality)
         reasons.append(f"photo assessment {ai_quality}/10")
+        cues.insert(0, f"photos look {ai_quality}/10")
+    explain["quality"] = ", ".join(cues) if cues else "nothing in the description stands out either way"
     s_quality = max(0.0, min(10.0, s_quality))
 
     # ---------------- location and noise ----------------
     tc: TransportCheck | None = None
     s_location = 6.0
     s_quiet = 6.0
-    if prop["lat"] is not None and prop["location_precision"] in ("exact", "postcode"):
+    loc_notes: list[str] = []
+    quiet_notes: list[str] = []
+    if prop["lat"] is not None and prop["location_precision"] in ("exact", "postcode", "street"):
         tc = transport.check(prop["lat"], prop["lng"])
         approx = prop["location_precision"] != "exact" or tc.evidence == ESTIMATED
         if tc.main_road_m is not None:
@@ -233,40 +291,57 @@ def score_property(
                 s_location -= 2.0
                 s_quiet -= 3.0
                 flags.append(f"on or next to {tc.main_road}")
+                loc_notes.append(f"on {tc.main_road}")
             elif tc.main_road_m < 60:
                 s_location -= 0.8
                 s_quiet -= 1.5
+                loc_notes.append(f"about {tc.main_road_m} m from {tc.main_road}")
             elif tc.main_road_m > 150:
                 s_location += 1.5
                 s_quiet += 1.5
+                loc_notes.append("on a quiet street, well away from main roads")
+            else:
+                loc_notes.append(f"about {tc.main_road_m} m from {tc.main_road}")
         if tc.tunnel_m is not None:
             near = 20 if tc.shallow_line else 15
+            line = tc.tunnel_line.split(" (")[0] if tc.tunnel_line else "a Tube line"
             if tc.tunnel_m < near:
+                quiet_notes.append(f"the {line} line probably runs underneath")
                 s_quiet -= 4.0
                 flags.append(f"Tube line likely underneath ({tc.tunnel_line}, ~{tc.tunnel_m} m{' approx' if approx else ''})")
             elif tc.tunnel_m < 50:
+                quiet_notes.append(f"the {line} line runs about {tc.tunnel_m} m away")
                 s_quiet -= 2.0
                 flags.append(f"Tube line close ({tc.tunnel_line}, ~{tc.tunnel_m} m{' approx' if approx else ''})")
             elif tc.tunnel_m < 100:
+                quiet_notes.append(f"the {line} line is about {tc.tunnel_m} m away")
                 s_quiet -= 0.8
             else:
+                quiet_notes.append("no Tube line close by")
                 s_quiet += 1.0
         if prop["boundary_status"] == "near_edge":
             s_location -= 0.7
+            loc_notes.append("at the edge of the search area")
         if approx:
             unknowns += 0 if prop["location_precision"] == "exact" else 1
     else:
         unknowns += 1
         flags.append("exact location unknown")
+        loc_notes.append("exact address not given")
     if prop["boundary_zone"] == "covent_garden":
         s_location -= 1.0
         flags.append("Covent Garden (extended area)")
+        loc_notes.append("Covent Garden, just outside the core area")
     fl = _floor_number(floor)
     if fl is not None:
         if fl >= 3:
             s_quiet += 1.0
+            quiet_notes.append("high floor")
         elif fl <= 0:
             s_quiet -= 1.0
+            quiet_notes.append("ground level or below")
+    explain["location"] = ", ".join(loc_notes) or "inside the search area"
+    explain["quietness"] = ", ".join(quiet_notes) or "nothing notable"
     s_location = max(0.0, min(10.0, s_location))
     s_quiet = max(0.0, min(10.0, s_quiet))
 
@@ -279,8 +354,11 @@ def score_property(
         mine = rent / size
         s_value = max(0.0, min(10.0, 5.0 + (ref - mine) / ref * 15))
         reasons.append(f"£{mine:.0f}/sqm/month vs £{ref:.0f} typical")
+        cmp_ = "cheaper than" if mine < ref * 0.97 else "dearer than" if mine > ref * 1.03 else "in line with"
+        explain["value"] = f"£{mine:.0f} a month per square metre, {cmp_} the £{ref:.0f} typical nearby"
     else:
         unknowns += 1
+        explain["value"] = "can't tell without both the rent and the size"
 
     # ---------------- size and layout ----------------
     if size:
@@ -293,9 +371,18 @@ def score_property(
         unknowns += 1
     if beds and beds >= criteria["bedrooms"].get("preferred", 2):
         s_size = min(10.0, s_size + 1.0)
+    if size and size_ev == ESTIMATED:
+        s_size = min(s_size, 6.0)  # an estimate never earns full marks
+        flags.append("size estimated, check the floor plan")
+        unknowns += 1
+    size_src = facts.get("size_source")
+    explain["size"] = ((f"about {size:.0f} sqm (estimated)" if size and size_ev == ESTIMATED
+                        else f"{size:.0f} sqm" + (f" (from the {size_src})" if size_src else "") if size else "size not stated")
+                       + (f", {beds} bedroom{'s' if beds != 1 else ''}" if beds else ""))
 
     # ---------------- extras ----------------
     s_extras = 4.0
+    extra_notes: list[str] = []
     for feat, pts, label in (
         ("porter", 2.0, "porter/concierge"), ("lift", 1.5, "lift"), ("south_facing", 1.5, "south facing"),
         ("motorcycle_parking", 1.0, "motorcycle parking"), ("parking", 0.5, "parking"),
@@ -304,11 +391,14 @@ def score_property(
         if feat in features:
             s_extras += pts
             reasons.append(label)
+            extra_notes.append(label)
     if fl is not None and fl >= 3:
         s_extras += 1.5
+        extra_notes.append(f"floor {fl}")
     if floor in (criteria.get("flags", {}).get("avoid_floors") or []):
         s_extras -= 3.0
         flags.append(f"{floor.replace('_', ' ')} floor")
+        extra_notes.append(f"{floor.replace('_', ' ')} floor (one you wanted to avoid)")
     if fl is not None and fl >= 2 and "lift" not in features:
         flags.append("no lift mentioned")
     if facts.get("furnishing") in ("unfurnished", "flexible"):
@@ -319,9 +409,12 @@ def score_property(
         if str(mv["earliest"]) <= avail <= str(mv["latest"]):
             s_extras += 1.5
             reasons.append(f"available {avail}, fits move-in window")
+            extra_notes.append("available when you want to move")
     elif avail == "now":
         flags.append("available now (earlier than your move-in)")
+        extra_notes.append("available now, earlier than your move")
     s_extras = max(0.0, min(10.0, s_extras))
+    explain["extras"] = ", ".join(extra_notes) or "none mentioned"
 
     subs = {
         "landlord": round(s_landlord, 1), "quality": round(s_quality, 1), "location": round(s_location, 1),
@@ -342,11 +435,19 @@ def score_property(
     return ScoreResult(
         total=round(total, 1), confidence=confidence, sub_scores=subs, reasons=reasons, flags=flags,
         hard_fail=hard, all_in_pcm=round(all_in) if all_in else None, bills=bills,
-        transport=asdict(tc) if tc else {},
+        transport=asdict(tc) if tc else {}, explain=explain,
+        landlord=landlord_name, landlord_tier=tier, weights=dict(w),
+        size_sqm=size, size_evidence=size_ev,
     )
 
 
 def load_weights(conn: sqlite3.Connection) -> dict[str, float]:
+    base = conn.execute("SELECT value FROM meta WHERE key = 'weights_base'").fetchone()
+    if not base or base["value"] != WEIGHTS_BASE:
+        conn.execute("DELETE FROM meta WHERE key IN ('weights', 'weights_feedback_count')")
+        conn.execute("INSERT INTO meta(key, value) VALUES ('weights_base', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                     (WEIGHTS_BASE,))
+        conn.commit()
     row = conn.execute("SELECT value FROM meta WHERE key = 'weights'").fetchone()
     if row:
         try:
@@ -361,7 +462,10 @@ def save_score(conn: sqlite3.Connection, property_id: int, s: ScoreResult) -> No
         """INSERT INTO scores(property_id, rules_version, total, confidence, sub_scores, reasons, flags, created_at)
            VALUES (?,?,?,?,?,?,?,?)""",
         (property_id, RULES_VERSION, s.total, s.confidence, dumps(s.sub_scores), dumps(s.reasons + s.hard_fail),
-         dumps({"flags": s.flags, "all_in_pcm": s.all_in_pcm, "bills": s.bills, "transport": s.transport}), utcnow()),
+         dumps({"flags": s.flags, "all_in_pcm": s.all_in_pcm, "bills": s.bills, "transport": s.transport,
+                "explain": s.explain, "hard_fail": s.hard_fail, "landlord": s.landlord, "landlord_tier": s.landlord_tier,
+                "weights": s.weights,
+                "size_sqm": s.size_sqm, "size_evidence": s.size_evidence}), utcnow()),
     )
 
 
@@ -374,6 +478,11 @@ def latest_score(conn: sqlite3.Connection, property_id: int) -> sqlite3.Row | No
 def rescore_changed(conn: sqlite3.Connection, criteria: dict, transport: Transport, all_props: bool = False) -> list[tuple[int, ScoreResult, float | None]]:
     """Score properties seen since their last score. Returns (id, new score, previous total)."""
     weights = load_weights(conn)
+    rv = conn.execute("SELECT value FROM meta WHERE key = 'rules_version'").fetchone()
+    if not rv or rv["value"] != RULES_VERSION:
+        all_props = True  # new scoring rules: re-score everything once
+        conn.execute("INSERT INTO meta(key, value) VALUES ('rules_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                     (RULES_VERSION,))
     q = """SELECT p.* FROM properties p
            LEFT JOIN (SELECT property_id, MAX(created_at) AS at FROM scores GROUP BY property_id) s ON s.property_id = p.id"""
     if not all_props:

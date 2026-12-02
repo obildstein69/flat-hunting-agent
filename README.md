@@ -28,7 +28,7 @@ sources ─► collectors ─► locate + boundary ─► dedup ─► database 
 | Scoring | Hard filters (rent £3,900, all-in £4,200 with estimated bills, 70 sqm, boundary, studios, short lets), then 7 weighted sub-scores and a confidence level; Tube lines lower the score and add a flag, never exclude | `scoring.py`, `geo/transport.py` |
 | Claude (optional) | Haiku fills missing facts from listing text and reads agent replies; Sonnet looks at photos and floor plans of shortlisted flats only | `ai.py`, `enrich.py` |
 | Alerts | Instant for 8.5+, digests at 12:00 and 18:00, price drops and relists for flats you saw or liked, source health | `notify.py` |
-| Telegram | Buttons and commands (`/top`, `/status`, `/pause`, `/resume`, `/weights`) from your chat only | `bot.py`, `telegram.py` |
+| Telegram | Buttons and commands (`/top`, `/shortlist`, `/status`, `/pause`, `/resume`, `/weights`) from your chat or group only | `bot.py`, `telegram.py` |
 | Agent emails | Draft from `config/profile.yaml`; sent from your address only after "Send"; approval logged; 10 a day max | `correspond.py` |
 | Viewings | Agent-proposed times checked against your viewing windows and calendar (private iCal link); "Book" confirms with the agent and emails you a calendar invite | `viewings.py` |
 | Learning | Your Enquire / Not for us taps nudge the 7 weights after every 5 answers (bounded, reversible) | `learn.py` |

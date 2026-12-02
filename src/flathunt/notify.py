@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .db import utcnow
+from . import scoring
 from .scoring import latest_score
 from .telegram import Telegram
 
@@ -45,66 +46,79 @@ def _floor_text(floor: str | None) -> str:
     return f"{n}{suffix} floor"
 
 
-def property_card(conn: sqlite3.Connection, pid: int, header: str = "") -> tuple[str, str | None]:
-    """Telegram HTML text for one flat, plus the lead photo URL."""
+def _bedrooms(beds: Any) -> str:
+    if beds is None:
+        return "bedrooms not stated"
+    return "studio" if beds == 0 else f"{beds} bedroom{'s' if beds != 1 else ''}"
+
+
+def property_card(conn: sqlite3.Connection, pid: int, header: str = "") -> tuple[str, list[str]]:
+    """Telegram HTML for one flat, plus its photo URLs.
+
+    Layout (one line each): rating - address in bold; estimated monthly cost
+    including bills; size - bedrooms; the landlord when it is one of the big
+    estates; links to the listing.
+    """
     p = conn.execute("SELECT * FROM properties WHERE id = ?", (pid,)).fetchone()
     facts = json.loads(p["facts"] or "{}")
     s = latest_score(conn, pid)
     extra = json.loads(s["flags"]) if s else {}
-    reasons = json.loads(s["reasons"]) if s else []
-    flags = extra.get("flags", [])
-    listings = conn.execute(
-        "SELECT l.url, l.source_id, l.first_seen_at, s.name FROM listings l JOIN sources s ON s.id = l.source_id "
-        "WHERE l.property_id = ? AND l.status != 'removed' ORDER BY l.first_seen_at", (pid,)
-    ).fetchall()
-    landlord = None
-    for col in ("landlord_org_id", "managing_agent_org_id"):
-        if p[col]:
-            org = conn.execute("SELECT name FROM organisations WHERE id = ?", (p[col],)).fetchone()
-            if org:
-                landlord = landlord or org["name"]
+    addr = p["address"] or facts.get("address") or "Address not given"
     lines = []
     if header:
-        lines.append(f"<b>{_esc(header)}</b>")
-    if s:
-        lines.append(f"<b>{s['total']:.1f}/10</b> ({_esc(s['confidence'])} confidence)")
+        lines.append(f"<i>{_esc(header)}</i>")
+    rating = f"{s['total']:.1f}/10" if s else "Not rated yet"
+    lines.append(f"<b>{_esc(rating)} - {_esc(addr)}</b>")
     rent = facts.get("rent_pcm")
-    rent_txt = f"£{rent:,.0f} pcm{_ev(facts, 'rent_pcm')}" if rent else "rent unknown"
     if extra.get("all_in_pcm"):
-        rent_txt += f", about £{extra['all_in_pcm']:,} with bills (estimated)"
-    lines.append(rent_txt)
-    beds = facts.get("bedrooms")
-    size = facts.get("size_sqm")
-    parts = [f"{beds} bed" if beds is not None else "beds unknown",
-             f"{size:.0f} sqm{_ev(facts, 'size_sqm')}" if size else "size unverified",
-             _floor_text(facts.get("floor")) + _ev(facts, "floor")]
-    feats = [f.replace("_", " ") for f in facts.get("features", []) if f in ("porter", "lift", "south_facing", "motorcycle_parking", "terrace", "balcony")]
-    if facts.get("furnishing"):
-        feats.append(facts["furnishing"].replace("_", " "))
-    if facts.get("available_from"):
-        feats.append(f"available {facts['available_from']}")
-    lines.append(", ".join(parts + feats))
-    addr = p["address"] or facts.get("address") or ""
-    lines.append(f"{_esc(addr)}{' - ' + _esc(landlord) if landlord else ''}")
-    if facts.get("ai_notes"):
-        lines.append(f"<i>{_esc(facts['ai_notes'])}</i>")
-    if reasons:
-        lines.append("Why: " + _esc("; ".join(reasons[:5])))
-    if flags:
-        lines.append("Watch: " + _esc("; ".join(flags[:5])))
+        lines.append(f"About £{extra['all_in_pcm']:,.0f} a month including bills")
+    elif rent:
+        lines.append(f"£{rent:,.0f} a month before bills")
+    else:
+        lines.append("Price not given")
+    size, size_ev = extra.get("size_sqm") or facts.get("size_sqm"), extra.get("size_evidence") or facts.get("size_sqm_evidence")
+    size_txt = (f"About {size:.0f} sqm (estimated)" if size_ev == "estimated" else f"{size:.0f} sqm") if size else "Size not given"
+    lines.append(f"{size_txt} - {_bedrooms(facts.get('bedrooms'))}")
+    landlord = extra.get("landlord") if extra.get("landlord_tier") == 1 else None
+    if landlord:
+        lines.append(_esc(landlord))
+    listings = conn.execute(
+        "SELECT l.url, s.name FROM listings l JOIN sources s ON s.id = l.source_id "
+        "WHERE l.property_id = ? AND l.status != 'removed' ORDER BY l.first_seen_at", (pid,)
+    ).fetchall()
     if listings:
-        first = min(l["first_seen_at"] for l in listings)
-        age = datetime.now(timezone.utc) - datetime.fromisoformat(first)
-        hrs = int(age.total_seconds() // 3600)
-        seen = f"{hrs} h ago" if hrs < 48 else f"{hrs // 24} days ago"
-        links = " | ".join(f'<a href="{_esc(l["url"])}">{_esc(l["name"].split(" (")[0].split(" - ")[0])}</a>' for l in listings[:4])
-        lines.append(f"First seen {seen}: {links}")
-    photo = conn.execute("SELECT url FROM media WHERE property_id = ? AND kind = 'photo' ORDER BY id LIMIT 1", (pid,)).fetchone()
-    return "\n".join(lines), (photo["url"] if photo else None)
+        lines.append(" | ".join(f'<a href="{_esc(l["url"])}">{_esc(_site_name(l["name"]))}</a>' for l in listings[:4]))
+    photos = [r["url"] for r in conn.execute(
+        "SELECT url FROM media WHERE property_id = ? AND kind = 'photo' ORDER BY id LIMIT 10", (pid,))]
+    return "\n".join(lines), photos
 
 
-def buttons_for(pid: int) -> list[list[tuple[str, str]]]:
-    return [[("Enquire", f"enq:{pid}"), ("Not for us", f"nfu:{pid}"), ("Tell me more", f"more:{pid}")]]
+def _site_name(source_name: str) -> str:
+    """'Rightmove (email alerts)' -> 'Rightmove'; 'Dexters - Marylebone' -> 'Dexters'."""
+    return "View listing on " + source_name.split(" (")[0].split(" - ")[0]
+
+
+def buttons_for(conn: sqlite3.Connection, pid: int) -> list[list[tuple[str, str]]]:
+    from .config import get_settings
+    from .correspond import enquiry_button
+
+    row: list[tuple[str, str]] = []
+    try:
+        enq = enquiry_button(conn, get_settings(), pid)
+    except Exception as exc:  # a missing profile must not stop the alert
+        log.warning("enquiry link failed for %s: %s", pid, type(exc).__name__)
+        enq = None
+    if enq:
+        row.append(enq)
+    return [row, [("Not for us", f"nfu:{pid}"), ("Tell me more", f"more:{pid}")]] if row else \
+        [[("Not for us", f"nfu:{pid}"), ("Tell me more", f"more:{pid}")]]
+
+
+def send_property(conn: sqlite3.Connection, tg: Telegram, pid: int, header: str = "", note: str = "") -> int:
+    text, photos = property_card(conn, pid, header)
+    if note:
+        text += f"\n{_esc(note)}"
+    return tg.send_card(text, photos, buttons_for(conn, pid))
 
 
 def _already_sent(conn: sqlite3.Connection, pid: int) -> bool:
@@ -117,19 +131,25 @@ def _log(conn: sqlite3.Connection, pid: int | None, kind: str, score: float | No
     conn.commit()
 
 
-def eligible(conn: sqlite3.Connection) -> list[tuple[int, float, str]]:
+# A flat is "new to the market" when at least one of its listings appeared after that
+# source's first successful run. Listings found on a source's first run were already on
+# the market (the backlog) and are never alerted as new; /top still shows them.
+FRESH_SQL = """EXISTS (SELECT 1 FROM listings l WHERE l.property_id = p.id
+                 AND l.first_seen_at > (SELECT MIN(r.finished_at) FROM source_runs r WHERE r.source_id = l.source_id AND r.ok = 1))"""
+
+
+def eligible(conn: sqlite3.Connection, fresh_only: bool = True) -> list[tuple[int, float, str]]:
     """(property id, score, confidence) for live flats worth showing, best first."""
     rows = conn.execute(
-        """SELECT p.id, s.total, s.confidence FROM properties p
+        f"""SELECT p.id, s.total, s.confidence FROM properties p
            JOIN scores s ON s.id = (SELECT id FROM scores WHERE property_id = p.id ORDER BY id DESC LIMIT 1)
-           WHERE p.current_status NOT IN ('let_agreed', 'removed') OR p.current_status IS NULL
+           WHERE (p.current_status NOT IN ('let_agreed', 'removed') OR p.current_status IS NULL)
+           {"AND " + FRESH_SQL if fresh_only else ""}
            ORDER BY s.total DESC"""
     ).fetchall()
     out = []
     for r in rows:
-        if r["total"] is None or r["total"] <= 5.0:
-            continue
-        if r["confidence"] == "Low" and r["total"] < 6.5:
+        if not scoring.worth_sharing(r["total"], r["confidence"]):
             continue
         if conn.execute("SELECT 1 FROM feedback WHERE property_id = ? AND label = 'not_for_us'", (r["id"],)).fetchone():
             continue
@@ -142,8 +162,7 @@ def send_instant(conn: sqlite3.Connection, tg: Telegram) -> int:
     for pid, total, _conf in eligible(conn):
         if total < INSTANT_THRESHOLD or _already_sent(conn, pid):
             continue
-        text, photo = property_card(conn, pid, "New flat, top match")
-        mid = tg.send_photo(photo, text, buttons_for(pid)) if photo else tg.send(text, buttons_for(pid))
+        mid = send_property(conn, tg, pid, "Top match")
         _log(conn, pid, "instant", total, mid)
         sent += 1
     return sent
@@ -161,18 +180,28 @@ def health_lines(conn: sqlite3.Connection) -> list[str]:
     return lines
 
 
+def digest_title(label: str, now: datetime | None = None) -> str:
+    """'01/12 - 6pm update' for label '18:00'."""
+    from zoneinfo import ZoneInfo
+
+    now = now or datetime.now(ZoneInfo("Europe/London"))
+    h = int(label.split(":")[0])
+    hour = "12pm" if h == 12 else f"{h - 12}pm" if h > 12 else f"{h}am"
+    return f"{now:%d/%m} - {hour} update"
+
+
 def send_digest(conn: sqlite3.Connection, tg: Telegram, label: str) -> int:
     new = [(pid, t, c) for pid, t, c in eligible(conn) if not _already_sent(conn, pid)]
     changes = pending_changes(conn)
     pages = conn.execute(
         "SELECT sp.id, sp.content_hash, sp.text, s.name FROM source_pages sp JOIN sources s ON s.id = sp.source_id WHERE sp.notified_at IS NULL"
     ).fetchall()
-    stats = conn.execute(
-        "SELECT COUNT(*) AS n FROM properties WHERE first_seen_at >= ?",
-        ((datetime.now(timezone.utc) - timedelta(hours=24)).replace(microsecond=0).isoformat(),),
-    ).fetchone()["n"]
-    head = [f"<b>{_esc(label)} update</b>: {len(new)} new flat{'s' if len(new) != 1 else ''} above 5/10"
-            f" ({stats} flats checked in the last 24 h)"]
+    last = conn.execute("SELECT MAX(sent_at) AS t FROM notifications WHERE kind = 'system'").fetchone()["t"]
+    since = last or (datetime.now(timezone.utc) - timedelta(hours=24)).replace(microsecond=0).isoformat()
+    reviewed = conn.execute("SELECT COUNT(*) AS n FROM properties WHERE first_seen_at >= ?", (since,)).fetchone()["n"]
+    reviewed = max(reviewed, len(new))
+    head = [f"<b>{_esc(digest_title(label))}: {len(new)} flat{'s' if len(new) != 1 else ''} with potential "
+            f"out of {reviewed} flat{'s' if reviewed != 1 else ''} reviewed since last update</b>"]
     for line in health_lines(conn):
         head.append(_esc(line))
     for pg in pages:
@@ -182,20 +211,18 @@ def send_digest(conn: sqlite3.Connection, tg: Telegram, label: str) -> int:
             head.append(_esc(f"Page changed: {pg['name']}. Worth a look."))
         conn.execute("UPDATE source_pages SET notified_at = ? WHERE id = ?", (utcnow(), pg["id"]))
     if not new and not changes:
-        head.append("Nothing new. The agent is running.")
+        head.append("Nothing new this time. The agent is running.")
     tg.send("\n".join(head))
     _log(conn, None, "system", None, None)
     for pid, total, _ in new[:10]:
-        text, photo = property_card(conn, pid)
-        mid = tg.send_photo(photo, text, buttons_for(pid)) if photo else tg.send(text, buttons_for(pid))
+        mid = send_property(conn, tg, pid)
         _log(conn, pid, "digest", total, mid)
     if len(new) > 10:
-        tg.send(f"{len(new) - 10} more above 5/10. Send /top to list them.")
+        tg.send(f"{len(new) - 10} more with potential. Send /top to see the best ones.")
         for pid, total, _ in new[10:]:
             _log(conn, pid, "digest", total, None)
     for kind, pid, detail in changes:
-        text, _ = property_card(conn, pid, "Price drop" if kind == "price_change" else "Back on the market")
-        tg.send(text + f"\n{_esc(detail)}", buttons_for(pid))
+        send_property(conn, tg, pid, "Price drop" if kind == "price_change" else "Back on the market", detail)
         _log(conn, pid, "price_drop" if kind == "price_change" else "relisted", None, None)
     conn.execute("UPDATE events SET notified_at = ? WHERE notified_at IS NULL", (utcnow(),))
     conn.commit()

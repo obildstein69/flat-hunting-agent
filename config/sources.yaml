@@ -55,7 +55,7 @@ sources:
     kind: generic_html
     index_urls:
       - https://www.greaterlondonproperties.co.uk/to-rent/
-    link_pattern: '/property/to-let/[^/]*-(?:w1[a-z]|wc1[a-z]|wc2[a-z]|sw1[ay])-[\d-]+/?$'
+    link_pattern: '/property/to-let/[^/]*-(?:w1[a-z]|wc1[a-z]|wc2[a-z]|sw1[ay])(?:-[\d-]+)?/?$'
     id_pattern: '-(\d+)/?$'
     organisation: Greater London Properties
     interval_minutes: 30

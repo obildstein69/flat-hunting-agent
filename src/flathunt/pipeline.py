@@ -19,7 +19,7 @@ from .models import ESTIMATED, INFERRED, STATED, ListingCandidate
 log = logging.getLogger(__name__)
 
 EVIDENCE_RANK = {STATED: 3, INFERRED: 2, ESTIMATED: 1, None: 0}
-LOCATION_RANK = {"exact": 3, "postcode": 2, "district": 1, "unknown": 0, None: 0}
+LOCATION_RANK = {"exact": 3, "postcode": 2, "street": 2, "district": 1, "unknown": 0, None: 0}
 
 SNAPSHOT_FIELDS = ("rent_pcm", "status", "available_from", "furnishing", "size_sqm", "bedrooms", "floor", "title")
 
@@ -43,7 +43,8 @@ class Located:
 
 
 def locate(
-    c: ListingCandidate, boundary: Boundary, criteria: dict, geocoder: Callable[[str], tuple[float, float] | None] | None
+    c: ListingCandidate, boundary: Boundary, criteria: dict, geocoder: Callable[[str], tuple[float, float] | None] | None,
+    street_geocoder: Callable[[str, str], tuple[float, float] | None] | None = None,
 ) -> Located:
     district = n.find_district(c.postcode) or n.find_district(c.address) or n.find_district(c.title)
     if c.lat is not None and c.lng is not None:
@@ -54,6 +55,13 @@ def locate(
             res = boundary.check(*pt)
             res.flags.append("location_postcode_centroid")
             return Located(pt[0], pt[1], "postcode", district, res)
+    street = n.street_name(c.address) or n.street_name(c.title)
+    if street and district and street_geocoder:
+        pt = street_geocoder(street, district)
+        if pt:
+            res = boundary.check(*pt)
+            res.flags.append("location_street")
+            return Located(pt[0], pt[1], "street", district, res)
     if district:
         return Located(None, None, "district", district, boundary.check_district(district, criteria["location"]))
     return Located(None, None, "unknown", "", BoundaryResult(UNKNOWN, flags=["location_unknown"]))
@@ -145,6 +153,31 @@ def _event(conn: sqlite3.Connection, stats: IngestStats, property_id: int, listi
     stats.events.append((kind, property_id))
 
 
+# Facts some runs read from a detail page and others don't (index-only runs):
+# keep the last known value so the listing doesn't look changed every run.
+_CARRY = ("description", "floor", "available_from", "furnishing", "floorplan_urls", "size_sqm", "size_sqft", "bathrooms")
+_CARRY_RAW = ("agent_emails", "agent_phones", "agent_whatsapp", "detail_fetched")
+
+
+def _carry_forward(conn: sqlite3.Connection, listing_id: int, c: ListingCandidate) -> None:
+    row = conn.execute("SELECT data FROM listing_snapshots WHERE listing_id = ? ORDER BY id DESC LIMIT 1", (listing_id,)).fetchone()
+    if not row:
+        return
+    old = json.loads(row["data"])
+    for k in _CARRY:
+        if not getattr(c, k, None) and old.get(k):
+            setattr(c, k, old[k])
+            if old.get("evidence", {}).get(k):
+                c.evidence.setdefault(k, old["evidence"][k])
+    if len(old.get("image_urls") or []) > len(c.image_urls or []):
+        c.image_urls = old["image_urls"]
+    feats = set(c.features or []) | set(old.get("features") or [])
+    c.features = sorted(feats)
+    for k in _CARRY_RAW:
+        if k in (old.get("raw") or {}) and k not in c.raw:
+            c.raw[k] = old["raw"][k]
+
+
 def ingest(
     conn: sqlite3.Connection,
     c: ListingCandidate,
@@ -153,18 +186,22 @@ def ingest(
     stats: IngestStats,
     geocoder: Callable[[str], tuple[float, float] | None] | None = None,
     photo_hasher: Callable[[str], str | None] | None = None,
+    street_geocoder: Callable[[str, str], tuple[float, float] | None] | None = None,
 ) -> int:
     """Store one candidate. Returns the property id."""
     now = utcnow()
     stats.seen += 1
     ensure_source(conn, c.source_id, c.channel)
-    loc = locate(c, boundary, criteria, geocoder)
+    loc = locate(c, boundary, criteria, geocoder, street_geocoder)
     street = n.street_name(c.address) or n.street_name(c.title)
     akey = n.address_key(c.address, c.postcode or loc.district)
 
     existing_listing = conn.execute(
         "SELECT * FROM listings WHERE source_id = ? AND external_id = ?", (c.source_id, c.external_id)
     ).fetchone()
+
+    if existing_listing is not None:
+        _carry_forward(conn, existing_listing["id"], c)
 
     photo_hash = None
     if existing_listing is None and photo_hasher and c.image_urls:
@@ -300,6 +337,17 @@ def mark_removed(conn: sqlite3.Connection, source_id: str, seen: set[str], stats
             conn.execute("UPDATE properties SET current_status = 'removed' WHERE id = ?", (r["property_id"],))
         count += 1
     return count
+
+
+def needs_detail_fn(conn: sqlite3.Connection) -> Callable[[str, str], bool]:
+    """True when a listing's detail page has never been read (new, or collected before details were read)."""
+    def fn(source_id: str, external_id: str) -> bool:
+        row = conn.execute(
+            """SELECT s.data FROM listings l JOIN listing_snapshots s ON s.listing_id = l.id
+               WHERE l.source_id = ? AND l.external_id = ? ORDER BY s.id DESC LIMIT 1""", (source_id, external_id)).fetchone()
+        return row is None or not (json.loads(row["data"]).get("raw") or {}).get("detail_fetched")
+
+    return fn
 
 
 def hours_since_fetch_fn(conn: sqlite3.Connection) -> Callable[[str, str], float | None]:

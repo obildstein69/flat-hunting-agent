@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 import yaml
 
-from flathunt import bot, correspond, learn, notify, viewings
+from flathunt import bot, correspond, learn, notify, scoring, viewings
 from flathunt import db as dbm
 from flathunt.config import Settings
 from flathunt.geo.boundary import Boundary
@@ -32,6 +32,10 @@ class FakeTelegram:
 
     def send_photo(self, url, caption, buttons=None):
         return self.send(caption, buttons)
+
+    def send_card(self, text, photos, buttons=None):
+        self.photos = photos
+        return self.send(text, buttons)
 
     def answer_callback(self, *a, **k):
         pass
@@ -108,52 +112,116 @@ def test_all_in_bills_cap(env):
     assert s.hard_fail and "all-in" in s.hard_fail[0]
 
 
-def test_instant_alert_and_buttons(env, settings):
+def _first_run_done(conn, source_id="hdwe"):
+    conn.execute("INSERT INTO source_runs(source_id, started_at, finished_at, ok) VALUES (?, ?, ?, 1)",
+                 (source_id, "2026-11-30T00:00:00+00:00", "2026-11-30T00:05:00+00:00"))
+
+
+def test_backlog_is_not_alerted(env, settings):
+    conn, crit, b = env
+    ingest(conn, good_flat(), b, crit, IngestStats())  # seen on the source's first run
+    conn.execute("INSERT INTO source_runs(source_id, started_at, finished_at, ok) VALUES ('hdwe', ?, ?, 1)",
+                 (dbm.utcnow(), "2999-01-01T00:00:00+00:00"))
+    rescore_changed(conn, crit, Transport(None))
+    assert notify.eligible(conn) == [] and notify.eligible(conn, fresh_only=False)
+
+
+def test_instant_alert_card_layout(env, settings):
     conn, crit, b = env
     dbm.upsert_organisation(conn, "Howard de Walden Estate", "estate", 1)
+    _first_run_done(conn)
     ingest(conn, good_flat(), b, crit, IngestStats())
     rescore_changed(conn, crit, Transport(None))
     tg = FakeTelegram()
-    pid = conn.execute("SELECT id FROM properties").fetchone()[0]
     conn.execute("UPDATE scores SET total = 8.8")
     assert notify.send_instant(conn, tg) == 1
     assert notify.send_instant(conn, tg) == 0  # never twice
     text, buttons = tg.sent[0]
-    assert "£3,650 pcm" in text and "92 sqm" in text and "3rd floor" in text
-    assert buttons[0][0] == ("Enquire", f"enq:{pid}")
+    lines = text.split("\n")
+    assert lines[1] == "<b>8.8/10 - Weymouth Street, Marylebone W1G</b>"
+    assert lines[2].startswith("About £") and lines[2].endswith("a month including bills")
+    assert lines[3] == "92 sqm - 2 bedrooms"
+    assert lines[4] == "Howard de Walden Estate"
+    assert "View listing on" in lines[5]
+    assert tg.photos == ["https://example.com/a.jpg"]
+    assert buttons[0][0][0] == "Enquire on the listing" and buttons[0][0][1].startswith("https://")
+    assert [t for t, _ in buttons[1]] == ["Not for us", "Tell me more"]
 
 
-def test_digest_and_not_for_us(env, settings):
+def test_digest_header_and_not_for_us_learns(env, settings):
     conn, crit, b = env
     ingest(conn, good_flat(), b, crit, IngestStats())
     rescore_changed(conn, crit, Transport(None))
     tg = FakeTelegram()
     pid = conn.execute("SELECT id FROM properties").fetchone()[0]
+    before = scoring.load_weights(conn)["size"]
     bot._handle_callback(conn, settings, tg, f"nfu:{pid}", "42")
-    assert notify.send_digest(conn, tg, "12:00") == 0
-    assert "Nothing new" in tg.sent[-1][0]
+    text, buttons = tg.sent[-1]
+    assert "What put you off" in text and buttons[0][1][1] == f"why:{pid}:size"
+    bot._handle_callback(conn, settings, tg, f"why:{pid}:size", "42")
+    assert scoring.load_weights(conn)["size"] > before
+    assert "Size now counts for" in tg.sent[-1][0]
+    assert notify.send_digest(conn, tg, "18:00") == 0
+    head = tg.sent[-1][0]
+    assert "pm update: 0 flats with potential out of" in head and "reviewed since last update" in head
+    assert "Nothing new" in head
 
 
-def test_enquiry_flow_requires_approval(env, settings, monkeypatch):
+def test_enquire_opens_whatsapp_or_gmail(env, settings):
     conn, crit, b = env
     c = good_flat()
     c.raw["agent_emails"] = ["lettings@example-agent.co.uk"]
     ingest(conn, c, b, crit, IngestStats())
     pid = conn.execute("SELECT id FROM properties").fetchone()[0]
-    sent = []
-    monkeypatch.setattr(correspond, "send_email", lambda to, subj, body, **k: sent.append((to, subj, body)) or "<m1@x>")
-    tg = FakeTelegram()
-    bot._handle_callback(conn, settings, tg, f"enq:{pid}", "42")
-    assert not sent  # drafting never sends
-    draft_text, buttons = tg.sent[-1]
-    assert "lettings@example-agent.co.uk" in draft_text and "Weymouth Street" in draft_text
-    send_cb = buttons[0][0][1]
-    bot._handle_callback(conn, settings, tg, send_cb, "42")
-    assert sent and sent[0][0] == "lettings@example-agent.co.uk"
-    assert conn.execute("SELECT COUNT(*) FROM approvals WHERE action = 'send_email'").fetchone()[0] == 1
-    bot._handle_callback(conn, settings, tg, send_cb, "42")  # double tap
-    assert len(sent) == 1
-    assert conn.execute("SELECT label FROM feedback").fetchone()[0] == "interested"
+    label, url = correspond.enquiry_button(conn, settings, pid)
+    assert label == "Enquire by email" and url.startswith("https://mail.google.com/") and "lettings%40example-agent.co.uk" in url
+    assert "viewing" in url
+    c2 = good_flat(ext="9002", address="Wimpole Street, Marylebone W1G", lat=51.5195, lng=-0.1490)
+    c2.raw["agent_phones"] = ["+442071234567", "07700 900123"]
+    ingest(conn, c2, b, crit, IngestStats())
+    pid2 = conn.execute("SELECT MAX(id) FROM properties").fetchone()[0]
+    label, url = correspond.enquiry_button(conn, settings, pid2)
+    assert label == "Enquire on WhatsApp" and url.startswith("https://wa.me/447700900123?text=")
+    subject, body = correspond.pitch(conn, settings, pid2)
+    assert "viewing" in body and "2-bedroom flat on Wimpole Street" in body
+
+
+def test_tell_me_more_is_plain(env, settings):
+    conn, crit, b = env
+    dbm.upsert_organisation(conn, "Howard de Walden Estate", "estate", 1)
+    ingest(conn, good_flat(), b, crit, IngestStats())
+    rescore_changed(conn, crit, Transport(None))
+    pid = conn.execute("SELECT id FROM properties").fetchone()[0]
+    text = bot.details_text(conn, pid)
+    assert "Landlord: 9.5/10 (counts for 10%), Howard de Walden Estate, one of the big London estates" in text
+    assert "Size: " in text and "92 sqm" in text
+    assert "council tax" not in text.lower() and "evidence" not in text
+
+
+def test_size_gate(env):
+    conn, crit, b = env
+    ingest(conn, good_flat(size_sqm=None, bedrooms=1), b, crit, IngestStats())
+    p = conn.execute("SELECT * FROM properties").fetchone()
+    s = score_property(conn, p, crit, Transport(None))
+    assert any("usually under 70" in h for h in s.hard_fail)
+    ingest(conn, good_flat(ext="9003", size_sqm=None, bedrooms=2, address="Devonshire Place, Marylebone W1G",
+                           lat=51.5215, lng=-0.1500), b, crit, IngestStats())
+    p = conn.execute("SELECT * FROM properties ORDER BY id DESC").fetchone()
+    s = score_property(conn, p, crit, Transport(None))
+    assert not s.hard_fail and s.size_evidence == "estimated" and "size estimated, check the floor plan" in s.flags
+
+
+def test_weekly_prices_and_floorplan_text():
+    from flathunt import normalise as n
+    from flathunt.floorplan import size_from_text
+
+    assert n.parse_price("£1,525.00 pw")[0] == 6608.33
+    assert n.parse_price("£1,800 weekly")[0] == 7800.0
+    assert n.parse_price("Weekly rent: £1,900")[0] > 8000
+    assert n.parse_price("£1,731 Pw / £7,500 Pcm")[1] == 1731.0
+    assert n.parse_price("£4,000 per calendar month")[0] == 4000.0
+    assert size_from_text("Bedroom 4.20 x 3.10m\nApprox. Gross Internal Area 893 sq ft / 83.0 sq m") == 83.0
+    assert size_from_text("TOTAL APPROX. FLOOR AREA 1,012 SQ.FT. (94.0 SQ.M.)") == 94.0
 
 
 def test_slot_extraction_and_windows():
@@ -190,7 +258,7 @@ def test_learning_moves_weights(env):
                                   "size": 7, "quietness": 6, "extras": 5}), pid))
         learn.record_feedback(conn, pid, "interested" if i % 2 == 0 else "not_for_us")
     w = learn.retrain(conn)
-    assert w and w["landlord"] > 0.25 and abs(sum(w.values()) - 1) < 1e-3
+    assert w and w["landlord"] > 0.10 and abs(sum(w.values()) - 1) < 1e-3
 
 
 def test_telegram_rejects_strangers(env, settings):
@@ -263,3 +331,118 @@ def test_digest_due_catches_up_after_delays(tmp_path):
     assert digest_due(conn, datetime(2026, 12, 2, 13, 7)) is None
     assert digest_due(conn, datetime(2026, 12, 2, 18, 40)) == "18:00"
     assert digest_due(conn, datetime(2026, 12, 3, 12, 7)) == "12:00"
+
+
+def test_spend_notices(env, monkeypatch):
+    from flathunt import ai
+
+    conn, _, _ = env
+    monkeypatch.setenv("AI_ENABLED", "true")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    monkeypatch.setenv("AI_MONTHLY_CAP_USD", "10")
+    assert ai.spend_notice(conn) is None
+    conn.execute("INSERT INTO ai_usage(created_at, model, purpose, input_tokens, output_tokens, cost_usd) VALUES (?,?,?,?,?,?)",
+                 (dbm.utcnow(), ai.SONNET, "t", 1, 1, 8.5))
+    assert "Heads-up" in ai.spend_notice(conn)
+    assert ai.spend_notice(conn) is None  # once a month
+    conn.execute("UPDATE ai_usage SET cost_usd = 9.99")
+    with pytest.raises(ai.SpendCapReached):
+        ai._call(conn, ai.SONNET, "t", [], {}, 800, 9000)
+    assert "reached this month's $10 limit" in ai.spend_notice(conn)
+
+
+def test_detail_extras_floorplans_negotiator_whatsapp():
+    from flathunt.collectors.html_extract import parse_detail
+
+    portico = ('<html><h1>4 bedroom apartment, Maddox Street W1S</h1><p>£15,000 pcm</p><script>var d="{\\"crm_id\\":\\"PBL250030\\",'
+               '\\"floorplan\\":[{\\"id\\":1,\\"url\\":\\"https://cdn.x/FLP_a_original.jpg\\"}],\\"crm_negotiator_details\\":'
+               '{\\"email\\":\\"h.garside@portico.com\\",\\"mobile_phone\\":\\"07917668328\\"}}'
+               ',{\\"crm_id\\":\\"PBL999\\",\\"floorplan\\":[{\\"url\\":\\"https://cdn.x/FLP_other.jpg\\"}]}";</script></html>')
+    c = parse_detail(portico, "https://www.portico.com/x/pbl250030/", "portico", "pbl250030")
+    assert c.floorplan_urls == ["https://cdn.x/FLP_a_original.jpg"]
+    assert c.raw["agent_emails"][0] == "h.garside@portico.com" and "07917668328" in c.raw["agent_phones"]
+    dexters = ('<html><h1>Flat to rent, Great Cumberland Place W1H</h1><span>£1,731 Pw / £7,500 Pcm</span>'
+               '<div id="floorplan-modal"><div class="floorplan-image"><img src="https://cdn.x/property_image.940x/fp1.jpg"></div></div>'
+               '<a class="btn" href="http://images.portalimages.com/b/brochure.pdf">Brochure</a></html>')
+    c = parse_detail(dexters, "https://www.dexters.co.uk/x/288359", "dexters_central", "288359")
+    assert c.floorplan_urls == ["https://cdn.x/property_image.940x/fp1.jpg", "http://images.portalimages.com/b/brochure.pdf"]
+    hdwe = ('<html><h1>Marylebone High Street</h1><p>A second floor flat with wooden flooring throughout.</p>'
+            '<div style="background-image: url(\'/images/mfiles/262445-3.jpg\');"></div><a href="/images/mfiles/262444-1.pdf">Floorplan</a>'
+            '<a href="/images/mfiles/620615-2.pdf">EPC</a></html>')
+    c = parse_detail(hdwe, "https://www.hdwe.co.uk/item/2661", "hdwe", "2661")
+    assert c.floorplan_urls == ["https://www.hdwe.co.uk/images/mfiles/262444-1.pdf"]
+    assert "https://www.hdwe.co.uk/images/mfiles/262445-3.jpg" in c.image_urls and c.floor == "2"
+    glp = ('<html><h1>3 Bedroom Mews, Bingham Place, Marylebone, W1U</h1><p>£5,750 pw £24,917 pcm</p>'
+           '<script>{"lat":"51.5215709","lang":"-0.1534976"}</script>'
+           '<a href="https://api.whatsapp.com/send/?phone=442077344062&text&type=phone_number">WhatsApp</a></html>')
+    c = parse_detail(glp, "https://www.greaterlondonproperties.co.uk/x-560240/", "glp", "560240")
+    assert round(c.lat, 3) == 51.522 and c.raw["agent_whatsapp"] == "442077344062"
+
+
+def test_onthemarket_alert_email():
+    from flathunt.collectors.email_alerts import parse_alert_html
+
+    html = (ROOT / "tests" / "fixtures" / "alert_onthemarket.html").read_text()
+    [c] = parse_alert_html(html)
+    assert c.url == "https://www.onthemarket.com/details/20852633/"
+    assert c.rent_pcm == 2800 and c.bedrooms == 1
+    assert c.address == "Jenner House, Hunter Street, London, WC1N"
+    assert c.agent_name == "Chestertons - Covent Garden"
+    assert c.raw["agent_phones"] == ["02080227382"]
+
+
+def test_only_above_six_is_shared():
+    assert not scoring.worth_sharing(6.0, "High")
+    assert scoring.worth_sharing(6.1, "Medium")
+    assert not scoring.worth_sharing(6.4, "Low")
+    assert scoring.worth_sharing(6.5, "Low")
+    assert not scoring.worth_sharing(None, "High")
+
+
+def test_group_with_two_people(env, settings, monkeypatch):
+    from flathunt.telegram import Telegram
+
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_IDS", "111, 222")
+    tg = Telegram(token="x", chat_id="-100500")
+    assert tg.is_allowed(111, -100500) and tg.is_allowed(222, "-100500")
+    assert not tg.is_allowed(333, -100500)
+    assert not tg.is_allowed(111, 111)  # a private chat with the bot is not the group
+
+
+def test_shortlist_teaches_and_retrains(env, settings):
+    conn, crit, b = env
+    for i in range(6):
+        ingest(conn, good_flat(ext=str(9100 + i), size_sqm=75 + i * 10), b, crit, IngestStats())
+    rescore_changed(conn, crit, Transport(None))
+    pids = [r[0] for r in conn.execute("SELECT id FROM properties ORDER BY id")]
+    tg = FakeTelegram()
+    bot._handle_callback(conn, settings, tg, f"more:{pids[5]}", "42")
+    text, buttons = tg.sent[-1]
+    assert buttons[-1] == [("Shortlist it", f"like:{pids[5]}"), ("Not for us", f"nfu:{pids[5]}")]
+    for pid in pids[3:]:
+        bot._handle_callback(conn, settings, tg, f"like:{pid}", "42")
+    for pid in pids[:2]:
+        bot._handle_callback(conn, settings, tg, f"nfu:{pid}", "42")
+    assert "Shortlisted" in tg.sent[1][0]
+    assert any("fine-tuned the rating" in t for t, _ in tg.sent)
+    tg.sent.clear()
+    bot._handle_command(conn, settings, tg, "/shortlist")
+    assert len(tg.sent) == 3
+
+
+def test_tracking_links_are_followed(monkeypatch):
+    import httpx
+
+    from flathunt.collectors import email_alerts
+
+    real = httpx.Client
+
+    def handler(request):
+        if "track.example" in str(request.url):
+            return httpx.Response(302, headers={"location": "https://www.rightmove.co.uk/properties/171234567#/"})
+        return httpx.Response(200)
+
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), follow_redirects=True))
+    html = '<div><a href="https://track.example/c/abc"><img src="x.jpg"></a><p>£3,500 pcm, 2 bedroom flat, Harley Street, London W1G</p></div>'
+    [c] = email_alerts.parse_alert_html(email_alerts.resolve_tracking_links(html))
+    assert c.external_id == "171234567" and c.rent_pcm == 3500 and c.bedrooms == 2
