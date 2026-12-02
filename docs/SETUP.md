@@ -50,6 +50,14 @@ Good to know:
 
 The bot ignores every chat and every person not listed.
 
+Moving alerts to a group later: create the group, add the bot, have both of you send one
+message there, then read `getUpdates` again. Put the group's `chat.id` (it starts with `-`)
+in `TELEGRAM_CHAT_ID` and both `from.id` values, comma separated, in
+`TELEGRAM_ALLOWED_USER_IDS`. Either of you can then press the buttons and send commands.
+If Telegram upgrades the group to a "supergroup" (it does this when you change some group
+settings), the id changes to one starting with `-100`: the agent follows it automatically,
+but update the secret to the new id when you can.
+
 ## 2. Mailbox: contact@materacapital.com
 
 The agent uses one mailbox for three things: reading portal alerts, sending

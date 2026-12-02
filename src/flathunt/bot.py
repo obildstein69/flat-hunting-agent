@@ -18,10 +18,11 @@ from .telegram import Telegram
 log = logging.getLogger(__name__)
 
 HELP = (
-    "Commands:\n/top - best live flats\n/status - sources and spend\n/pause and /resume - stop or restart alerts\n"
+    "Commands:\n/top - best live flats\n/shortlist - flats you shortlisted\n/status - sources and spend\n/pause and /resume - stop or restart alerts\n"
     "/weights - current scoring weights\n/help - this list\n\n"
     "Buttons: Enquire opens WhatsApp (or a Gmail draft, or the listing) with a message ready for you to send; "
-    "Not for us hides the flat and asks why, so the ratings learn; Tell me more explains the rating."
+    "Not for us hides the flat and asks why, so the ratings learn; Tell me more explains the rating "
+    "and lets you Shortlist it, which teaches the agent what you like."
 )
 
 
@@ -113,7 +114,7 @@ def _handle_command(conn: sqlite3.Connection, settings: Settings, tg: Telegram, 
     elif cmd == "/top":
         rows = eligible(conn, fresh_only=False)[:8]
         if not rows:
-            tg.send("No live flats above 5/10 right now.")
+            tg.send("No live flats above 6/10 right now.")
         for pid, _, _ in rows:
             send_property(conn, tg, pid)
     elif cmd == "/status":
@@ -133,10 +134,47 @@ def _handle_command(conn: sqlite3.Connection, settings: Settings, tg: Telegram, 
     elif cmd == "/resume":
         _set_meta(conn, "paused", "0")
         tg.send("Alerts back on.")
+    elif cmd == "/shortlist":
+        rows = conn.execute(
+            """SELECT DISTINCT f.property_id FROM feedback f JOIN properties p ON p.id = f.property_id
+               WHERE f.label = 'interested' AND (p.current_status NOT IN ('let_agreed', 'removed') OR p.current_status IS NULL)
+               AND NOT EXISTS (SELECT 1 FROM feedback g WHERE g.property_id = f.property_id AND g.label = 'not_for_us')
+               ORDER BY f.id DESC LIMIT 10"""
+        ).fetchall()
+        if not rows:
+            tg.send("Nothing shortlisted yet. Tap Tell me more on a flat, then Shortlist it.")
+        for r in rows:
+            send_property(conn, tg, r["property_id"])
     elif cmd == "/weights":
         w = load_weights(conn)
         tg.send("How much each part counts in the rating now:\n" + "\n".join(
             f"- {CRITERIA_NAMES.get(k, k)}: {v:.0%}" for k, v in sorted(w.items(), key=lambda kv: -kv[1])))
+
+
+def _has_feedback(conn: sqlite3.Connection, pid: int, label: str) -> bool:
+    return conn.execute("SELECT 1 FROM feedback WHERE property_id = ? AND label = ?", (pid, label)).fetchone() is not None
+
+
+def _rescore_all(conn: sqlite3.Connection, settings: Settings) -> None:
+    from .app import transport_for
+    from .scoring import rescore_changed
+
+    rescore_changed(conn, settings.criteria, transport_for(settings), all_props=True)
+
+
+def _maybe_retrain(conn: sqlite3.Connection, settings: Settings, tg: Telegram) -> None:
+    """Every 5 reactions, compare shortlisted and rejected flats and nudge the weights."""
+    before = load_weights(conn)
+    after = learn.retrain(conn)
+    if not after:
+        return
+    _rescore_all(conn, settings)
+    moved = sorted(((k, after[k] - before.get(k, 0)) for k in after), key=lambda kv: -abs(kv[1]))
+    moved = [(k, d) for k, d in moved if abs(d) >= 0.005][:3]
+    if moved:
+        tg.send("I compared the flats you shortlisted with the ones you turned down and fine-tuned the rating: "
+                + ", ".join(f"{CRITERIA_NAMES.get(k, k)} {'up' if d > 0 else 'down'} to {after[k]:.0%}" for k, d in moved)
+                + ". All flats are re-rated.")
 
 
 def _handle_callback(conn: sqlite3.Connection, settings: Settings, tg: Telegram, data: str, user: str) -> None:
@@ -149,20 +187,32 @@ def _handle_callback(conn: sqlite3.Connection, settings: Settings, tg: Telegram,
             keys = list(learn.REASONS)
             rows = [[(learn.REASONS[k][0], f"why:{pid}:{k}") for k in keys[i:i + 2]] for i in range(0, len(keys), 2)]
             tg.send(f"Hidden: {_esc(p['address'] if p else 'that flat')}. What put you off? I'll weigh that more from now on.", rows)
+            _maybe_retrain(conn, settings, tg)
         elif action == "why":
             pid_s, _, reason = rest.partition(":")
             crit = learn.learn_from_reason(conn, int(pid_s), reason)
             if crit:
-                from .app import transport_for
-                from .scoring import rescore_changed
-
-                rescore_changed(conn, settings.criteria, transport_for(settings), all_props=True)
+                _rescore_all(conn, settings)
                 w = load_weights(conn)
                 tg.send(f"Got it. {CRITERIA_NAMES[crit]} now counts for {w[crit]:.0%} of the rating, and all flats are re-rated.")
             else:
                 tg.send("Got it, thanks.")
+            _maybe_retrain(conn, settings, tg)
         elif action == "more":
-            tg.send(details_text(conn, int(rest)))
+            pid = int(rest)
+            if not _has_feedback(conn, pid, "curious"):
+                learn.record_feedback(conn, pid, "curious")
+            btn = correspond.enquiry_button(conn, settings, pid)
+            rows = [[btn]] if btn else []
+            rows.append([("Shortlist it", f"like:{pid}"), ("Not for us", f"nfu:{pid}")])
+            tg.send(details_text(conn, pid), rows)
+        elif action == "like":
+            pid = int(rest)
+            if not _has_feedback(conn, pid, "interested"):
+                learn.record_feedback(conn, pid, "interested")
+            p = conn.execute("SELECT address FROM properties WHERE id = ?", (pid,)).fetchone()
+            tg.send(f"Shortlisted: {_esc(p['address'] if p else 'that flat')}. I'll use it to learn what you like. /shortlist shows them all.")
+            _maybe_retrain(conn, settings, tg)
         elif action == "enq":  # buttons on alerts sent before Enquire became a link
             pid = int(rest)
             learn.record_feedback(conn, pid, "interested")

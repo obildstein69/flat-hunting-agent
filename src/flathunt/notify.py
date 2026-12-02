@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .db import utcnow
+from . import scoring
 from .scoring import latest_score
 from .telegram import Telegram
 
@@ -148,9 +149,7 @@ def eligible(conn: sqlite3.Connection, fresh_only: bool = True) -> list[tuple[in
     ).fetchall()
     out = []
     for r in rows:
-        if r["total"] is None or r["total"] <= 5.0:
-            continue
-        if r["confidence"] == "Low" and r["total"] < 6.5:
+        if not scoring.worth_sharing(r["total"], r["confidence"]):
             continue
         if conn.execute("SELECT 1 FROM feedback WHERE property_id = ? AND label = 'not_for_us'", (r["id"],)).fetchone():
             continue

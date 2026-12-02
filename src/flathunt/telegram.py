@@ -30,6 +30,14 @@ class Telegram:
         payload = {k: (json.dumps(v) if isinstance(v, (dict, list)) else v) for k, v in params.items() if v is not None}
         r = self._client.post(url, data=payload)
         data = r.json()
+        new_chat = (data.get("parameters") or {}).get("migrate_to_chat_id")
+        if not data.get("ok") and new_chat and str(params.get("chat_id")) == str(self.chat_id):
+            # A Telegram group became a supergroup and got a new id: follow it and retry.
+            log.warning("Telegram group moved to chat id %s - update the TELEGRAM_CHAT_ID secret to this value", new_chat)
+            self.chat_id = str(new_chat)
+            params["chat_id"] = self.chat_id
+            payload["chat_id"] = self.chat_id
+            data = self._client.post(url, data=payload).json()
         if not data.get("ok"):
             raise RuntimeError(f"Telegram {method} failed: {data.get('description')}")
         return data["result"]

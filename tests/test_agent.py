@@ -377,3 +377,72 @@ def test_detail_extras_floorplans_negotiator_whatsapp():
            '<a href="https://api.whatsapp.com/send/?phone=442077344062&text&type=phone_number">WhatsApp</a></html>')
     c = parse_detail(glp, "https://www.greaterlondonproperties.co.uk/x-560240/", "glp", "560240")
     assert round(c.lat, 3) == 51.522 and c.raw["agent_whatsapp"] == "442077344062"
+
+
+def test_onthemarket_alert_email():
+    from flathunt.collectors.email_alerts import parse_alert_html
+
+    html = (ROOT / "tests" / "fixtures" / "alert_onthemarket.html").read_text()
+    [c] = parse_alert_html(html)
+    assert c.url == "https://www.onthemarket.com/details/20852633/"
+    assert c.rent_pcm == 2800 and c.bedrooms == 1
+    assert c.address == "Jenner House, Hunter Street, London, WC1N"
+    assert c.agent_name == "Chestertons - Covent Garden"
+    assert c.raw["agent_phones"] == ["02080227382"]
+
+
+def test_only_above_six_is_shared():
+    assert not scoring.worth_sharing(6.0, "High")
+    assert scoring.worth_sharing(6.1, "Medium")
+    assert not scoring.worth_sharing(6.4, "Low")
+    assert scoring.worth_sharing(6.5, "Low")
+    assert not scoring.worth_sharing(None, "High")
+
+
+def test_group_with_two_people(env, settings, monkeypatch):
+    from flathunt.telegram import Telegram
+
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_IDS", "111, 222")
+    tg = Telegram(token="x", chat_id="-100500")
+    assert tg.is_allowed(111, -100500) and tg.is_allowed(222, "-100500")
+    assert not tg.is_allowed(333, -100500)
+    assert not tg.is_allowed(111, 111)  # a private chat with the bot is not the group
+
+
+def test_shortlist_teaches_and_retrains(env, settings):
+    conn, crit, b = env
+    for i in range(6):
+        ingest(conn, good_flat(ext=str(9100 + i), size_sqm=75 + i * 10), b, crit, IngestStats())
+    rescore_changed(conn, crit, Transport(None))
+    pids = [r[0] for r in conn.execute("SELECT id FROM properties ORDER BY id")]
+    tg = FakeTelegram()
+    bot._handle_callback(conn, settings, tg, f"more:{pids[5]}", "42")
+    text, buttons = tg.sent[-1]
+    assert buttons[-1] == [("Shortlist it", f"like:{pids[5]}"), ("Not for us", f"nfu:{pids[5]}")]
+    for pid in pids[3:]:
+        bot._handle_callback(conn, settings, tg, f"like:{pid}", "42")
+    for pid in pids[:2]:
+        bot._handle_callback(conn, settings, tg, f"nfu:{pid}", "42")
+    assert "Shortlisted" in tg.sent[1][0]
+    assert any("fine-tuned the rating" in t for t, _ in tg.sent)
+    tg.sent.clear()
+    bot._handle_command(conn, settings, tg, "/shortlist")
+    assert len(tg.sent) == 3
+
+
+def test_tracking_links_are_followed(monkeypatch):
+    import httpx
+
+    from flathunt.collectors import email_alerts
+
+    real = httpx.Client
+
+    def handler(request):
+        if "track.example" in str(request.url):
+            return httpx.Response(302, headers={"location": "https://www.rightmove.co.uk/properties/171234567#/"})
+        return httpx.Response(200)
+
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), follow_redirects=True))
+    html = '<div><a href="https://track.example/c/abc"><img src="x.jpg"></a><p>£3,500 pcm, 2 bedroom flat, Harley Street, London W1G</p></div>'
+    [c] = email_alerts.parse_alert_html(email_alerts.resolve_tracking_links(html))
+    assert c.external_id == "171234567" and c.rent_pcm == 3500 and c.bedrooms == 2

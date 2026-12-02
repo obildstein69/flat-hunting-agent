@@ -72,6 +72,20 @@ CRITERIA_NAMES = {
 }
 
 
+# Telegram only gets flats rated above 6/10. When most facts are guessed
+# (Low confidence) the bar is 6.5 so thin listings do not slip through.
+SHARE_ABOVE = 6.0
+SHARE_LOW_CONFIDENCE_MIN = 6.5
+
+
+def worth_sharing(total: float | None, confidence: str | None) -> bool:
+    if total is None:
+        return False
+    if confidence == "Low":
+        return total >= SHARE_LOW_CONFIDENCE_MIN
+    return total > SHARE_ABOVE
+
+
 @dataclass
 class ScoreResult:
     total: float
@@ -92,10 +106,7 @@ class ScoreResult:
 
     @property
     def show(self) -> bool:
-        """Notify only above 5/10; low-confidence flats need 6.5 to avoid false positives."""
-        if self.hard_fail:
-            return False
-        return self.total >= 6.5 if self.confidence == "Low" else self.total > 5.0
+        return worth_sharing(self.total, self.confidence) and not self.hard_fail
 
 
 def council_for(district: str) -> str:
@@ -272,7 +283,7 @@ def score_property(
     s_quiet = 6.0
     loc_notes: list[str] = []
     quiet_notes: list[str] = []
-    if prop["lat"] is not None and prop["location_precision"] in ("exact", "postcode"):
+    if prop["lat"] is not None and prop["location_precision"] in ("exact", "postcode", "street"):
         tc = transport.check(prop["lat"], prop["lng"])
         approx = prop["location_precision"] != "exact" or tc.evidence == ESTIMATED
         if tc.main_road_m is not None:

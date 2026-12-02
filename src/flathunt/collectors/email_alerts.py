@@ -40,6 +40,7 @@ PORTALS = {
 
 PORTAL_SENDERS = {
     "rightmove": "rightmove.co.uk",
+    "rightmove_com": "rightmove.com",  # Rightmove mails from rightmove.com as well
     "zoopla": "zoopla.co.uk",
     "onthemarket": "onthemarket.com",
     "primelocation": "primelocation.com",
@@ -77,10 +78,10 @@ def canonical_url(portal: str, listing_id: str) -> str:
     }[portal]
 
 
-def _block_for(link: Tag, max_chars: int = 900) -> str:
-    """Text of the smallest ancestor of `link` that mentions a price."""
+def _block_node(link: Tag, max_chars: int = 900) -> Tag:
+    """Smallest ancestor of `link` that mentions exactly one price (the listing card)."""
     node: Tag | None = link
-    best = link.get_text(" ", strip=True)
+    best: Tag = link
     for _ in range(8):
         node = node.parent if node is not None else None
         if node is None or node.name in ("body", "html", "[document]"):
@@ -88,10 +89,59 @@ def _block_for(link: Tag, max_chars: int = 900) -> str:
         text = node.get_text(" ", strip=True)
         if len(text) > max_chars:
             break
-        best = text
+        best = node
         if "£" in text and len(_PRICE_RX.findall(text)) == 1:
-            return text
+            return node
     return best
+
+
+def _card_node(block: Tag, max_chars: int = 2500) -> Tag:
+    """Widen the listing card to include the agent strip (logo, phone) that often
+    sits in a sibling row, without swallowing the next listing."""
+    node = block
+    for _ in range(4):
+        parent = node.parent
+        if parent is None or parent.name in ("body", "html", "[document]"):
+            break
+        text = parent.get_text(" ", strip=True)
+        if len(text) > max_chars or len(_PRICE_RX.findall(text)) > 1:
+            break
+        node = parent
+    return node
+
+
+def _block_for(link: Tag, max_chars: int = 900) -> str:
+    return _block_node(link, max_chars).get_text(" ", strip=True)
+
+
+def _address_from_alt(alt: str) -> str:
+    # OnTheMarket/Rightmove photos: "1 bedroom flat to rent - Jenner House, Hunter Street, London, WC1N"
+    if " - " not in alt:
+        return ""
+    tail = alt.split(" - ", 1)[1].strip()
+    if "," in tail and (n.DISTRICT_RE.search(tail.upper()) or n.find_postcode(tail)):
+        return tail
+    return ""
+
+
+def _agent_from_card(card: Tag) -> str:
+    for img in card.find_all("img"):
+        src = (img.get("src") or "").lower()
+        alt = (img.get("alt") or "").strip()
+        if alt and ("/agents/" in src or "/branch" in src or "logo" in src or "logo" in alt.lower()):
+            return re.sub(r"\s*logo$", "", alt, flags=re.I).strip()
+    return ""
+
+
+def _phones_from_card(card: Tag) -> list[str]:
+    out: list[str] = []
+    for a in card.find_all("a", href=True):
+        h = a["href"]
+        if h.lower().startswith("tel:"):
+            num = re.sub(r"[^\d+]", "", h[4:])
+            if len(num) >= 10 and num not in out:
+                out.append(num)
+    return out
 
 
 _PRICE_RX = re.compile(r"£\s?\d[\d,]*")
@@ -115,7 +165,9 @@ def parse_alert_html(html: str, sender: str = "", subject: str = "") -> list[Lis
             continue
         portal, lid = ident
         key = (portal, lid)
-        block = _block_for(a)
+        node = _block_node(a)
+        block = node.get_text(" ", strip=True)
+        card = _card_node(node)
         c = found.get(key)
         if c is None:
             c = ListingCandidate(
@@ -129,6 +181,9 @@ def parse_alert_html(html: str, sender: str = "", subject: str = "") -> list[Lis
             c.set("rent_pw", pw)
         if c.bedrooms is None:
             c.set("bedrooms", n.parse_bedrooms(block))
+        img = a.find("img")
+        if not c.address and img is not None:
+            c.set("address", _address_from_alt(img.get("alt") or ""), INFERRED)
         if not c.address:
             c.set("address", _address_from_block(block), INFERRED)
         if not c.postcode:
@@ -141,9 +196,13 @@ def parse_alert_html(html: str, sender: str = "", subject: str = "") -> list[Lis
             m = re.search(r"(?:Marketed by|Added by|Listed by|Agent:)\s*([A-Z][^£\n|]{2,60}?)(?:\s{2,}|,|$| - )", block)
             if m:
                 c.set("agent_name", m.group(1).strip())
+        if not c.agent_name:
+            c.set("agent_name", _agent_from_card(card))
+        phones = _phones_from_card(card)
+        if phones:
+            c.raw.setdefault("agent_phones", phones)
         if not c.title:
             c.set("title", block[:160])
-        img = a.find("img")
         if img and img.get("src") and not c.image_urls:
             c.set("image_urls", [img["src"]])
         if c.status == "unknown":
@@ -245,6 +304,10 @@ class ImapAlertCollector(Collector):
                 continue
             if not sender_allowed(meta["sender"], allowed):
                 continue
+            if not cands and any(meta["sender"].endswith(d) for d in PORTAL_SENDERS.values()):
+                # Some alerts hide listing links behind opaque click-tracking URLs: follow them once
+                cands = parse_alert_html(resolve_tracking_links(_html_body(email.message_from_bytes(raw))),
+                                         meta["sender"], meta["subject"])
             meta["listings_found"] = len(cands)
             self.messages.append(meta)
             res.candidates.extend(cands)
@@ -254,6 +317,30 @@ class ImapAlertCollector(Collector):
                 if not links:
                     self.agency_notes.append(f"Agency email from {meta['sender']}: {meta['subject']}")
         return res
+
+
+def resolve_tracking_links(html: str, limit: int = 30) -> str:
+    """Replace click-tracking links that wrap a photo or a price with the URL they redirect to."""
+    import httpx
+
+    soup = BeautifulSoup(html, "lxml")
+    cache: dict[str, str] = {}
+    with httpx.Client(timeout=10, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
+        for a in soup.find_all("a", href=True):
+            href = a["href"]
+            if not href.startswith("http") or _identify(href):
+                continue
+            if not (a.find("img") or "£" in _block_for(a)):
+                continue
+            if href not in cache:
+                if len(cache) >= limit:
+                    continue
+                try:
+                    cache[href] = str(client.head(href).url)
+                except Exception:  # unreachable tracker: keep the original link
+                    cache[href] = href
+            a["href"] = cache[href]
+    return str(soup)
 
 
 def agency_links_in(raw: bytes, sources: list[dict]) -> list[tuple[str, str]]:

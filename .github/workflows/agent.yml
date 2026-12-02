@@ -49,7 +49,7 @@ jobs:
           IMAP_USER: contact@materacapital.com
           IMAP_PASSWORD: ${{ secrets.MAIL_APP_PASSWORD }}
           IMAP_FOLDER: INBOX
-          IMAP_ALLOWED_SENDERS: ${{ vars.IMAP_ALLOWED_SENDERS || 'rightmove.co.uk,zoopla.co.uk,onthemarket.com,primelocation.com,openrent.co.uk' }}
+          IMAP_ALLOWED_SENDERS: ${{ vars.IMAP_ALLOWED_SENDERS || 'rightmove.co.uk,rightmove.com,zoopla.co.uk,onthemarket.com,primelocation.com,openrent.co.uk' }}
           SMTP_HOST: ${{ secrets.MAIL_APP_PASSWORD && 'smtp.gmail.com' || '' }}
           SMTP_PORT: "587"
           SMTP_USER: contact@materacapital.com

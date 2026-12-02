@@ -19,7 +19,7 @@ from .models import ESTIMATED, INFERRED, STATED, ListingCandidate
 log = logging.getLogger(__name__)
 
 EVIDENCE_RANK = {STATED: 3, INFERRED: 2, ESTIMATED: 1, None: 0}
-LOCATION_RANK = {"exact": 3, "postcode": 2, "district": 1, "unknown": 0, None: 0}
+LOCATION_RANK = {"exact": 3, "postcode": 2, "street": 2, "district": 1, "unknown": 0, None: 0}
 
 SNAPSHOT_FIELDS = ("rent_pcm", "status", "available_from", "furnishing", "size_sqm", "bedrooms", "floor", "title")
 
@@ -43,7 +43,8 @@ class Located:
 
 
 def locate(
-    c: ListingCandidate, boundary: Boundary, criteria: dict, geocoder: Callable[[str], tuple[float, float] | None] | None
+    c: ListingCandidate, boundary: Boundary, criteria: dict, geocoder: Callable[[str], tuple[float, float] | None] | None,
+    street_geocoder: Callable[[str, str], tuple[float, float] | None] | None = None,
 ) -> Located:
     district = n.find_district(c.postcode) or n.find_district(c.address) or n.find_district(c.title)
     if c.lat is not None and c.lng is not None:
@@ -54,6 +55,13 @@ def locate(
             res = boundary.check(*pt)
             res.flags.append("location_postcode_centroid")
             return Located(pt[0], pt[1], "postcode", district, res)
+    street = n.street_name(c.address) or n.street_name(c.title)
+    if street and district and street_geocoder:
+        pt = street_geocoder(street, district)
+        if pt:
+            res = boundary.check(*pt)
+            res.flags.append("location_street")
+            return Located(pt[0], pt[1], "street", district, res)
     if district:
         return Located(None, None, "district", district, boundary.check_district(district, criteria["location"]))
     return Located(None, None, "unknown", "", BoundaryResult(UNKNOWN, flags=["location_unknown"]))
@@ -178,12 +186,13 @@ def ingest(
     stats: IngestStats,
     geocoder: Callable[[str], tuple[float, float] | None] | None = None,
     photo_hasher: Callable[[str], str | None] | None = None,
+    street_geocoder: Callable[[str, str], tuple[float, float] | None] | None = None,
 ) -> int:
     """Store one candidate. Returns the property id."""
     now = utcnow()
     stats.seen += 1
     ensure_source(conn, c.source_id, c.channel)
-    loc = locate(c, boundary, criteria, geocoder)
+    loc = locate(c, boundary, criteria, geocoder, street_geocoder)
     street = n.street_name(c.address) or n.street_name(c.title)
     akey = n.address_key(c.address, c.postcode or loc.district)
 
