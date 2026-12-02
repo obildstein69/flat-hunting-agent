@@ -171,9 +171,22 @@ ASSESS_SCHEMA = {
 }
 
 
+def _https(url: str) -> str | None:
+    if url.startswith("https://"):
+        return url
+    if url.startswith("http://"):
+        return "https://" + url[len("http://"):]
+    if url.startswith("//"):
+        return "https:" + url
+    return None
+
+
 def assess_media(conn: sqlite3.Connection, photo_urls: list[str], floorplan_urls: list[str]) -> dict[str, Any]:
     """Sonnet: judge finish quality and read the floor plan (shortlisted flats only)."""
     content: list[dict] = []
+    # The API only fetches https images; most agency image hosts serve both
+    photo_urls = [_https(u) for u in photo_urls if _https(u)]
+    floorplan_urls = [_https(u) for u in floorplan_urls if _https(u)]
     for url in photo_urls[:6]:
         content.append({"type": "image", "source": {"type": "url", "url": url}})
     for url in floorplan_urls[:1]:
