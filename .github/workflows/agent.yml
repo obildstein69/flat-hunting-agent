@@ -1,5 +1,6 @@
 # Runs the flat agent every 30 minutes on GitHub's free runners.
 # Setup and secrets: docs/SETUP.md, section "Run on GitHub".
+# GitHub only runs the schedule from the default branch, which must be "main".
 name: agent
 
 on:
