@@ -456,3 +456,12 @@ def test_selection_of_the_day(env, settings):
     assert notify.send_selection(conn, tg) == 1
     assert "Selection of the day: 1 flat above 6/10" in tg.sent[0][0]
     assert tg.sent[1][1][-1][0][0] == "Not for us"
+
+
+def test_today_command(env, settings):
+    conn, crit, b = env
+    ingest(conn, good_flat(), b, crit, IngestStats())
+    rescore_changed(conn, crit, Transport(None))
+    tg = FakeTelegram()
+    bot._handle_command(conn, settings, tg, "/today@MyFlatBot")
+    assert "Selection of the day: 1 flat" in tg.sent[0][0] and len(tg.sent) == 2
