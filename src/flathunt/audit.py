@@ -100,9 +100,9 @@ def _funnel(conn: sqlite3.Connection) -> list[str]:
     from .scoring import worth_sharing
 
     rows = conn.execute(
-        """SELECT p.id, s.total, s.confidence, s.flags FROM properties p
+        """SELECT p.id, p.boundary_status, s.total, s.confidence, s.flags FROM properties p
            JOIN scores s ON s.id = (SELECT MAX(id) FROM scores WHERE property_id = p.id)
-           WHERE p.boundary_status IN ('inside', 'near_edge')
+           WHERE p.boundary_status IN ('inside', 'near_edge', 'possible', 'unknown')
            AND (p.current_status NOT IN ('let_agreed', 'removed') OR p.current_status IS NULL)""").fetchall()
     reasons: Counter = Counter()
     shared = below = 0
@@ -119,7 +119,9 @@ def _funnel(conn: sqlite3.Connection) -> list[str]:
             shared += 1
         else:
             below += 1
+    where = Counter(r["boundary_status"] for r in rows)
     out = [f"\n== Live flats inside the area: {len(rows)} ==",
+           "  location: " + ", ".join(f"{k} {v}" for k, v in where.most_common()) + " (possible = only the postcode district is known)",
            f"  shared (above the bar): {shared}, rated but below the bar: {below}, ruled out: {sum(1 for r in rows if (json.loads(r['flags'] or '{}').get('hard_fail')))}",
            "  ratings of the rest: " + ", ".join(f"{k}-{k + 1}: {v}" for k, v in sorted(bands.items()))]
     out += [f"  ruled out - {k}: {v}" for k, v in reasons.most_common(12)]
