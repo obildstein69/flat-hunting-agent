@@ -77,7 +77,7 @@ jobs:
       # answered in seconds. Then it queues the next run straight away, so the
       # agent keeps going even when GitHub's own timer is late or skips.
       - name: Queue the next run
-        if: always() && github.ref == 'refs/heads/main' && (inputs.mode == '' || inputs.mode == 'tick')
+        if: always() && github.ref == 'refs/heads/main' && inputs.mode != 'selection'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

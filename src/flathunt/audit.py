@@ -76,4 +76,51 @@ def report(conn: sqlite3.Connection, samples: int = 4) -> str:
         """SELECT COUNT(*) FROM properties p WHERE p.size_sqm IS NULL
            AND EXISTS (SELECT 1 FROM media m WHERE m.property_id = p.id AND m.kind = 'floorplan')""").fetchone()[0]
     out.append(f"\nFlats with no size but a floor plan (to be read): {plan_no_size}")
+    out.extend(_emails(conn))
+    out.extend(_funnel(conn))
     return "\n".join(out)
+
+
+def _emails(conn: sqlite3.Connection) -> list[str]:
+    """Portal alert emails read, per sender domain (no subjects: they contain names)."""
+    out = ["\n== Portal alert emails =="]
+    rows = conn.execute(
+        """SELECT substr(sender, instr(sender, '@') + 1) AS dom, COUNT(*) AS n,
+                  SUM(listings_found) AS found, SUM(listings_found = 0) AS empty, MAX(received_at) AS last
+           FROM processed_emails GROUP BY dom ORDER BY n DESC""").fetchall()
+    if not rows:
+        out.append("  none read yet")
+    for r in rows:
+        out.append(f"  {r['dom']}: {r['n']} emails, {r['found'] or 0} listings, {r['empty'] or 0} with none found, last {r['last']}")
+    return out
+
+
+def _funnel(conn: sqlite3.Connection) -> list[str]:
+    """Where in-area flats drop out: ruled out (and why), below the bar, or shared."""
+    from .scoring import worth_sharing
+
+    rows = conn.execute(
+        """SELECT p.id, s.total, s.confidence, s.flags FROM properties p
+           JOIN scores s ON s.id = (SELECT MAX(id) FROM scores WHERE property_id = p.id)
+           WHERE p.boundary_status IN ('inside', 'near_edge')
+           AND (p.current_status NOT IN ('let_agreed', 'removed') OR p.current_status IS NULL)""").fetchall()
+    reasons: Counter = Counter()
+    shared = below = 0
+    bands: Counter = Counter()
+    for r in rows:
+        flags = json.loads(r["flags"] or "{}")
+        hard = flags.get("hard_fail") or []
+        if hard:
+            for h in hard:
+                reasons[h.split(":")[0].split("(")[0].strip()[:60]] += 1
+            continue
+        bands[int(r["total"] or 0)] += 1
+        if worth_sharing(r["total"], r["confidence"]):
+            shared += 1
+        else:
+            below += 1
+    out = [f"\n== Live flats inside the area: {len(rows)} ==",
+           f"  shared (above the bar): {shared}, rated but below the bar: {below}, ruled out: {sum(1 for r in rows if (json.loads(r['flags'] or '{}').get('hard_fail')))}",
+           "  ratings of the rest: " + ", ".join(f"{k}-{k + 1}: {v}" for k, v in sorted(bands.items()))]
+    out += [f"  ruled out - {k}: {v}" for k, v in reasons.most_common(12)]
+    return out

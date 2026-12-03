@@ -68,7 +68,10 @@ def run_source(conn: sqlite3.Connection, settings: Settings, source: dict[str, A
     try:
         collector = build(source)
         if isinstance(collector, ImapAlertCollector):
-            collector.processed = {r[0] for r in conn.execute("SELECT message_id FROM processed_emails")}
+            # A portal alert that gave no listings is read again next time (its parser may have been fixed)
+            collector.processed = {r[0] for r in conn.execute(
+                "SELECT message_id FROM processed_emails WHERE COALESCE(listings_found, 0) > 0 OR sender NOT LIKE '%rightmove%' "
+                "AND sender NOT LIKE '%zoopla%' AND sender NOT LIKE '%onthemarket%'")}
         ctx = CollectContext(client=client, hours_since_fetch=hours_since_fetch_fn(conn), needs_detail=needs_detail_fn(conn))
         result = collector.collect(ctx)
         notes.extend(result.notes)
@@ -94,7 +97,8 @@ def run_source(conn: sqlite3.Connection, settings: Settings, source: dict[str, A
                 )
             for m in collector.messages:
                 conn.execute(
-                    "INSERT OR IGNORE INTO processed_emails(message_id, received_at, sender, subject, listings_found, processed_at) VALUES (?,?,?,?,?,?)",
+                    "INSERT INTO processed_emails(message_id, received_at, sender, subject, listings_found, processed_at) VALUES (?,?,?,?,?,?) "
+                    "ON CONFLICT(message_id) DO UPDATE SET listings_found = excluded.listings_found, processed_at = excluded.processed_at",
                     (m["message_id"], m["received_at"], m["sender"], m["subject"], m["listings_found"], utcnow()),
                 )
         if collector.kind == "page_watch":
