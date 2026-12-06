@@ -319,27 +319,53 @@ class ImapAlertCollector(Collector):
         return res
 
 
-def resolve_tracking_links(html: str, limit: int = 30) -> str:
-    """Replace click-tracking links that wrap a photo or a price with the URL they redirect to."""
+_LISTING_ANCHOR = re.compile(r"£|to rent|to let|bedroom|\bbed\b|studio|apartment|flat|house", re.I)
+
+
+def _follow(client, url: str, hops: int = 5) -> str:
+    """Follow redirects by hand, stopping as soon as a portal listing URL appears
+    (so the portal page itself is never downloaded)."""
+    for _ in range(hops):
+        if _identify(url):
+            return url
+        try:
+            r = client.get(url)
+        except Exception:
+            return url
+        if _identify(str(r.url)):
+            return str(r.url)
+        loc = r.headers.get("location")
+        if not (300 <= r.status_code < 400 and loc):
+            # Some trackers answer 200 with a meta refresh or script redirect
+            m = re.search(r"""(?:url=|location(?:\.href)?\s*=\s*['"])(https?://[^'" >]+)""", r.text[:5000], re.I)
+            return m.group(1) if m else url
+        url = str(r.url.join(loc))
+    return url
+
+
+def resolve_tracking_links(html: str, limit: int = 80) -> str:
+    """Replace click-tracking links on listing photos and titles with the listing URL they lead to."""
     import httpx
 
     soup = BeautifulSoup(html, "lxml")
     cache: dict[str, str] = {}
-    with httpx.Client(timeout=10, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
+    with httpx.Client(timeout=10, follow_redirects=False, headers={"User-Agent": "Mozilla/5.0"}) as client:
         for a in soup.find_all("a", href=True):
             href = a["href"]
             if not href.startswith("http") or _identify(href):
                 continue
-            if not (a.find("img") or "£" in _block_for(a)):
+            if not (a.find("img") or _LISTING_ANCHOR.search(a.get_text(" ", strip=True))):
                 continue
             if href not in cache:
                 if len(cache) >= limit:
                     continue
-                try:
-                    cache[href] = str(client.head(href).url)
-                except Exception:  # unreachable tracker: keep the original link
-                    cache[href] = href
+                cache[href] = _follow(client, href)
             a["href"] = cache[href]
+    if cache:
+        found = sum(1 for v in cache.values() if _identify(v))
+        log.info("tracking links: %d followed, %d led to listings", len(cache), found)
+        if not found:
+            log.warning("alert email: %d tracking links followed but none led to a listing", len(cache))
     return str(soup)
 
 

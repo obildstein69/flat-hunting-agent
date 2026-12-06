@@ -392,10 +392,10 @@ def test_onthemarket_alert_email():
 
 
 def test_only_above_six_is_shared():
-    assert not scoring.worth_sharing(6.0, "High")
-    assert scoring.worth_sharing(6.1, "Medium")
-    assert not scoring.worth_sharing(6.4, "Low")
-    assert scoring.worth_sharing(6.5, "Low")
+    assert not scoring.worth_sharing(5.4, "High")
+    assert scoring.worth_sharing(5.5, "Medium")
+    assert not scoring.worth_sharing(5.9, "Low")
+    assert scoring.worth_sharing(6.0, "Low")
     assert not scoring.worth_sharing(None, "High")
 
 
@@ -442,8 +442,10 @@ def test_tracking_links_are_followed(monkeypatch):
             return httpx.Response(302, headers={"location": "https://www.rightmove.co.uk/properties/171234567#/"})
         return httpx.Response(200)
 
-    monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), follow_redirects=True))
-    html = '<div><a href="https://track.example/c/abc"><img src="x.jpg"></a><p>£3,500 pcm, 2 bedroom flat, Harley Street, London W1G</p></div>'
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), follow_redirects=kw.get("follow_redirects", False)))
+    html = ('<div><a href="https://track.example/c/abc"><img src="x.jpg"></a><p>£3,500 pcm</p>'
+            '<a href="https://track.example/c/def">2 bedroom flat to rent</a><p>Harley Street, London W1G</p>'
+            '<a href="https://other.example/mail">Email Agent</a></div>')
     [c] = email_alerts.parse_alert_html(email_alerts.resolve_tracking_links(html))
     assert c.external_id == "171234567" and c.rent_pcm == 3500 and c.bedrooms == 2
 
@@ -454,7 +456,7 @@ def test_selection_of_the_day(env, settings):
     rescore_changed(conn, crit, Transport(None))
     tg = FakeTelegram()
     assert notify.send_selection(conn, tg) == 1
-    assert "Selection of the day: 1 flat above 6/10" in tg.sent[0][0]
+    assert "Selection of the day: 1 flat of 5.5/10 or more" in tg.sent[0][0]
     assert tg.sent[1][1][-1][0][0] == "Not for us"
 
 
@@ -465,3 +467,14 @@ def test_today_command(env, settings):
     tg = FakeTelegram()
     bot._handle_command(conn, settings, tg, "/today@MyFlatBot")
     assert "Selection of the day: 1 flat" in tg.sent[0][0] and len(tg.sent) == 2
+
+
+def test_audit_funnel(env):
+    from flathunt import audit
+
+    conn, crit, b = env
+    ingest(conn, good_flat(), b, crit, IngestStats())
+    ingest(conn, good_flat(ext="9200", rent_pcm=9000, address="Wimpole Street, Marylebone W1G", lat=51.5195, lng=-0.1490), b, crit, IngestStats())
+    rescore_changed(conn, crit, Transport(None))
+    text = audit.report(conn)
+    assert "Live flats inside the area: 2" in text and "shared (above the bar): 1" in text and "ruled out - " in text

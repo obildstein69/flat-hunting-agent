@@ -18,7 +18,7 @@ from .telegram import Telegram
 log = logging.getLogger(__name__)
 
 HELP = (
-    "Commands:\n/today - new flats above 6/10 from the last 24 hours\n/top - best live flats\n/shortlist - flats you shortlisted\n/status - sources and spend\n/pause and /resume - stop or restart alerts\n"
+    "Commands:\n/today - new flats of 5.5/10 or more from the last 24 hours\n/top - best live flats\n/shortlist - flats you shortlisted\n/status - sources and spend\n/pause and /resume - stop or restart alerts\n"
     "/weights - current scoring weights\n/help - this list\n\n"
     "Buttons: Enquire opens WhatsApp (or a Gmail draft, or the listing) with a message ready for you to send; "
     "Not for us hides the flat and asks why, so the ratings learn; Tell me more explains the rating "
@@ -114,7 +114,7 @@ def _handle_command(conn: sqlite3.Connection, settings: Settings, tg: Telegram, 
     elif cmd == "/top":
         rows = eligible(conn, fresh_only=False)[:8]
         if not rows:
-            tg.send("No live flats above 6/10 right now.")
+            tg.send("No live flats of 5.5/10 or more right now.")
         for pid, _, _ in rows:
             send_property(conn, tg, pid)
     elif cmd == "/status":
