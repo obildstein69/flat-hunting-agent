@@ -392,10 +392,10 @@ def test_onthemarket_alert_email():
 
 
 def test_only_above_six_is_shared():
-    assert not scoring.worth_sharing(6.0, "High")
-    assert scoring.worth_sharing(6.1, "Medium")
-    assert not scoring.worth_sharing(6.4, "Low")
-    assert scoring.worth_sharing(6.5, "Low")
+    assert not scoring.worth_sharing(5.4, "High")
+    assert scoring.worth_sharing(5.5, "Medium")
+    assert not scoring.worth_sharing(5.9, "Low")
+    assert scoring.worth_sharing(6.0, "Low")
     assert not scoring.worth_sharing(None, "High")
 
 
@@ -456,7 +456,7 @@ def test_selection_of_the_day(env, settings):
     rescore_changed(conn, crit, Transport(None))
     tg = FakeTelegram()
     assert notify.send_selection(conn, tg) == 1
-    assert "Selection of the day: 1 flat above 6/10" in tg.sent[0][0]
+    assert "Selection of the day: 1 flat of 5.5/10 or more" in tg.sent[0][0]
     assert tg.sent[1][1][-1][0][0] == "Not for us"
 
 

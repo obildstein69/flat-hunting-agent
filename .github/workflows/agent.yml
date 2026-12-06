@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "tick (normal run), selection (re-send the last 24 hours' flats above 6/10) or audit (data quality report, sends and saves nothing)"
+        description: "tick (normal run), selection (re-send the last 24 hours' flats of 5.5/10 or more) or audit (data quality report, sends and saves nothing)"
         default: tick
 
 concurrency:

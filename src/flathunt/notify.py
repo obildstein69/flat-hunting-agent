@@ -199,9 +199,9 @@ def send_selection(conn: sqlite3.Connection, tg: Telegram, hours: int = 24, limi
     rows = [r for r in eligible(conn, fresh_only=False) if r[0] in recent][:limit]
     now = datetime.now(ZoneInfo("Europe/London"))
     if not rows:
-        tg.send(f"<b>{now:%d/%m} - Selection of the day</b>\nNo new flats above 6/10 in the last {hours} hours. /top shows the best live ones.")
+        tg.send(f"<b>{now:%d/%m} - Selection of the day</b>\nNo new flats of 5.5/10 or more in the last {hours} hours. /top shows the best live ones.")
         return 0
-    tg.send(f"<b>{now:%d/%m} - Selection of the day: {len(rows)} flat{'s' if len(rows) != 1 else ''} above 6/10</b>")
+    tg.send(f"<b>{now:%d/%m} - Selection of the day: {len(rows)} flat{'s' if len(rows) != 1 else ''} of 5.5/10 or more</b>")
     for pid, _total, _conf in rows:
         send_property(conn, tg, pid)
     return len(rows)

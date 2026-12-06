@@ -72,10 +72,10 @@ CRITERIA_NAMES = {
 }
 
 
-# Telegram only gets flats rated above 6/10. When most facts are guessed
-# (Low confidence) the bar is 6.5 so thin listings do not slip through.
-SHARE_ABOVE = 6.0
-SHARE_LOW_CONFIDENCE_MIN = 6.5
+# Telegram gets flats rated 5.5/10 or more (user, 6 Dec). When most facts are
+# guessed (Low confidence) the bar is 6.0 so thin listings do not slip through.
+SHARE_MIN = 5.5
+SHARE_LOW_CONFIDENCE_MIN = 6.0
 
 
 def worth_sharing(total: float | None, confidence: str | None) -> bool:
@@ -83,7 +83,7 @@ def worth_sharing(total: float | None, confidence: str | None) -> bool:
         return False
     if confidence == "Low":
         return total >= SHARE_LOW_CONFIDENCE_MIN
-    return total > SHARE_ABOVE
+    return total >= SHARE_MIN
 
 
 @dataclass

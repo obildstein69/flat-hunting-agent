@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("parse-email", help="parse a saved portal alert (.eml) and print the listings")
     p.add_argument("file")
     sub.add_parser("digest", help="send the Telegram digest now")
-    p = sub.add_parser("selection", help="send the flats above 6/10 from the last 24 hours to Telegram")
+    p = sub.add_parser("selection", help="send the flats of 5.5/10 or more from the last 24 hours to Telegram")
     p.add_argument("--hours", type=int, default=24)
     sub.add_parser("test-telegram", help="send a test message to the Telegram chat")
     sub.add_parser("fetch-geodata", help="download Tube tunnel and main road geometry from OpenStreetMap")
