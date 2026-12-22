@@ -2,8 +2,8 @@
 # Phase 2 adds the weighted 0-10 score on top.
 
 budget:
-  max_rent_pcm: 3900          # advertised rent, excluding bills
-  max_all_in_pcm: 4200        # rent + estimated bills (Phase 2 estimates bills)
+  max_rent_pcm: 4001          # advertised rent, excluding bills (user, 22 Dec 2026; was 3,900)
+  # No limit on rent + bills: estimated bills are only shown on the card
   weekly_to_monthly: 4.3333   # pw x 52 / 12, the UK lettings convention
 
 size:

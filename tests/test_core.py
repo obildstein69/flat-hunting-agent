@@ -106,7 +106,7 @@ def test_verdicts(conn, boundary, criteria):
     for c in hdwe.parse_index((FIX / "hdwe_residential.html").read_text(), "https://www.hdwe.co.uk/"):
         ingest(conn, c, boundary, criteria, stats)
     rows = {r["bedrooms"]: (r["phase1_verdict"], r["phase1_reasons"]) for r in conn.execute("SELECT * FROM properties")}
-    assert rows[2][0] == "rejected" and "above" in rows[2][1]   # £4,008 pcm > £3,900
+    assert rows[2][0] == "rejected" and "above" in rows[2][1]   # £4,008 pcm > £4,001
     assert rows[1][0] == "rejected"                              # 48 sqm
 
 

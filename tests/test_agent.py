@@ -102,14 +102,17 @@ def test_score_hard_fail_and_tube_flag(env):
     assert s2.sub_scores["quietness"] < 5
 
 
-def test_all_in_bills_cap(env):
+def test_rent_limit_excludes_bills(env):
     conn, crit, b = env
-    # Bloomsbury (Camden council tax), rent just under £3,900 but all-in over £4,200
-    ingest(conn, good_flat(ext="3", lat=51.5190, lng=-0.1290, address="Bedford Square WC1B", rent_pcm=3890, size_sqm=110), b, crit, IngestStats())
-    p = conn.execute("SELECT * FROM properties").fetchone()
-    s = score_property(conn, p, crit, Transport(None))
-    assert s.bills["council"] == "camden"
-    assert s.hard_fail and "all-in" in s.hard_fail[0]
+    # Bloomsbury (Camden council tax): £4,000 rent passes even though bills take it
+    # well over £4,200; £4,050 is over the £4,001 limit
+    ingest(conn, good_flat(ext="3", lat=51.5190, lng=-0.1290, address="Bedford Square WC1B", rent_pcm=4000, size_sqm=110), b, crit, IngestStats())
+    s = score_property(conn, conn.execute("SELECT * FROM properties").fetchone(), crit, Transport(None))
+    assert s.bills["council"] == "camden" and s.all_in_pcm > 4200
+    assert not any("rent" in h or "all-in" in h for h in s.hard_fail)
+    conn.execute("UPDATE properties SET current_rent_pcm = 4050, facts = json_set(facts, '$.rent_pcm', 4050)")
+    s = score_property(conn, conn.execute("SELECT * FROM properties").fetchone(), crit, Transport(None))
+    assert any("over £4,001" in h for h in s.hard_fail)
 
 
 def _first_run_done(conn, source_id="hdwe"):
@@ -394,8 +397,8 @@ def test_onthemarket_alert_email():
 def test_only_above_six_is_shared():
     assert not scoring.worth_sharing(5.4, "High")
     assert scoring.worth_sharing(5.5, "Medium")
-    assert not scoring.worth_sharing(5.9, "Low")
-    assert scoring.worth_sharing(6.0, "Low")
+    assert scoring.worth_sharing(5.6, "Low")
+    assert not scoring.worth_sharing(5.4, "Low")
     assert not scoring.worth_sharing(None, "High")
 
 
@@ -478,3 +481,27 @@ def test_audit_funnel(env):
     rescore_changed(conn, crit, Transport(None))
     text = audit.report(conn)
     assert "Live flats inside the area: 2" in text and "shared (above the bar): 1" in text and "ruled out - " in text
+
+
+def test_zoopla_alert_cards_are_kept_apart():
+    from flathunt.collectors.email_alerts import parse_alert_html
+
+    html = (ROOT / "tests" / "fixtures" / "alert_zoopla.html").read_text()
+    got = {c.external_id: (c.rent_pcm, c.bedrooms, c.address) for c in parse_alert_html(html)}
+    assert got["75016989"] == (3683, 1, "St Martins Lane, Covent Garden WC2N")
+    assert got["75016612"] == (3000, 1, "Devonshire Street, Marylebone, London W1W")
+    assert got["75015414"] == (4000, 2, "Beaumont Street, Marylebone, London W1G")
+
+
+def test_rebuild_portal_email_flats(env):
+    from flathunt.collectors.email_alerts import rebuild_portal_email_flats
+
+    conn, crit, b = env
+    c = good_flat(ext="555")
+    c.source_id, c.channel = "zoopla_email", "portal_email"
+    ingest(conn, c, b, crit, IngestStats())
+    ingest(conn, good_flat(), b, crit, IngestStats())
+    rescore_changed(conn, crit, Transport(None))
+    assert rebuild_portal_email_flats(conn) == 1
+    assert conn.execute("SELECT COUNT(*) FROM listings WHERE channel = 'portal_email'").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0] == 1

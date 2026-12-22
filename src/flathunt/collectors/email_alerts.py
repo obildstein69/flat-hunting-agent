@@ -78,10 +78,35 @@ def canonical_url(portal: str, listing_id: str) -> str:
     }[portal]
 
 
+def _listing_ids(node: Tag) -> set[str]:
+    ids = set()
+    for a in node.find_all("a", href=True):
+        ident = _identify(a["href"])
+        if ident:
+            ids.add(ident[1])
+    return ids
+
+
 def _block_node(link: Tag, max_chars: int = 900) -> Tag:
-    """Smallest ancestor of `link` that mentions exactly one price (the listing card)."""
+    """The listing card around `link`: the largest ancestor that links to this
+    listing only. Falls back to the old rule (an ancestor with exactly one price)
+    for emails whose cards cannot be told apart by their links."""
+    ident = _identify(link.get("href", ""))
     node: Tag | None = link
     best: Tag = link
+    if ident:
+        for _ in range(12):
+            node = node.parent if node is not None else None
+            if node is None or node.name in ("body", "html", "[document]"):
+                break
+            if _listing_ids(node) - {ident[1]}:
+                break  # this level already holds another listing
+            if len(node.get_text(" ", strip=True)) > max_chars:
+                break  # a one-listing email: stop before the footer
+            best = node
+        if "£" in best.get_text(" ", strip=True) and len(best.get_text(" ", strip=True)) <= max_chars * 2:
+            return best
+    node, best = link, link
     for _ in range(8):
         node = node.parent if node is not None else None
         if node is None or node.name in ("body", "html", "[document]"):
@@ -147,7 +172,15 @@ def _phones_from_card(card: Tag) -> list[str]:
 _PRICE_RX = re.compile(r"£\s?\d[\d,]*")
 
 
+_TO_RENT_ADDR = re.compile(r"to (?:rent|let)\s+(.{3,90}?\b(?:WC|EC|SW|NW|SE|W|N|E)\d{1,2}[A-Z]?)\b")
+_ROOM_PREFIX = re.compile(r"^(?:\d+\s+(?:receptions?|baths?|bathrooms?|beds?|bedrooms?)\s+)+", re.I)
+
+
 def _address_from_block(text: str) -> str:
+    # Zoopla/OnTheMarket cards: "1 bed flat to rent [1 reception] Grosvenor Hill, Mayfair, London W1K"
+    m = _TO_RENT_ADDR.search(text)
+    if m and "£" not in m.group(1):
+        return _ROOM_PREFIX.sub("", m.group(1).strip())
     # Typical: "Wimpole Street, Marylebone, London W1G" - take the segment with a district
     for seg in re.split(r"\s{2,}|\|| - | · ", text):
         if n.DISTRICT_RE.search(seg.upper()) and "," in seg and "£" not in seg:
@@ -185,7 +218,7 @@ def parse_alert_html(html: str, sender: str = "", subject: str = "") -> list[Lis
         if not c.address and img is not None:
             c.set("address", _address_from_alt(img.get("alt") or ""), INFERRED)
         if not c.address:
-            c.set("address", _address_from_block(block), INFERRED)
+            c.set("address", _ROOM_PREFIX.sub("", _address_from_block(block)), INFERRED)
         if not c.postcode:
             c.set("postcode", n.find_postcode(block))
         if c.size_sqm is None:
@@ -341,6 +374,39 @@ def _follow(client, url: str, hops: int = 5) -> str:
             return m.group(1) if m else url
         url = str(r.url.join(loc))
     return url
+
+
+# Bump when a parser fix means past portal alert emails should be read again
+PARSER_VERSION = "2026-12-22"
+REREAD_DAYS = 35
+
+
+def rebuild_portal_email_flats(conn) -> int:
+    """Forget what was read from portal alert emails so they are read again with the
+    fixed parser. Flats you reacted to, were told about or contacted are kept."""
+    keep = """EXISTS (SELECT 1 FROM feedback f WHERE f.property_id = p.id)
+              OR EXISTS (SELECT 1 FROM notifications n WHERE n.property_id = p.id)
+              OR EXISTS (SELECT 1 FROM conversations c WHERE c.property_id = p.id)
+              OR EXISTS (SELECT 1 FROM viewings v WHERE v.property_id = p.id)"""
+    ids = [r[0] for r in conn.execute("SELECT id FROM listings WHERE channel = 'portal_email'")]
+    if ids:
+        q = ",".join("?" * len(ids))
+        conn.execute(f"DELETE FROM listing_snapshots WHERE listing_id IN ({q})", ids)
+        conn.execute(f"UPDATE media SET listing_id = NULL WHERE listing_id IN ({q})", ids)
+        conn.execute(f"UPDATE events SET listing_id = NULL WHERE listing_id IN ({q})", ids)
+        conn.execute(f"DELETE FROM listings WHERE id IN ({q})", ids)
+    orphans = [r[0] for r in conn.execute(
+        f"SELECT p.id FROM properties p WHERE NOT EXISTS (SELECT 1 FROM listings l WHERE l.property_id = p.id) AND NOT ({keep})")]
+    if orphans:
+        q = ",".join("?" * len(orphans))
+        for table in ("media", "assessments", "scores", "events"):
+            conn.execute(f"DELETE FROM {table} WHERE property_id IN ({q})", orphans)
+        conn.execute(f"DELETE FROM properties WHERE id IN ({q})", orphans)
+    conn.execute("UPDATE properties SET current_status = 'removed' WHERE NOT EXISTS "
+                 "(SELECT 1 FROM listings l WHERE l.property_id = properties.id)")
+    conn.execute("DELETE FROM processed_emails WHERE sender LIKE '%rightmove%' OR sender LIKE '%zoopla%' OR sender LIKE '%onthemarket%'")
+    conn.commit()
+    return len(ids)
 
 
 def resolve_tracking_links(html: str, limit: int = 80) -> str:

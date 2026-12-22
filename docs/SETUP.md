@@ -87,7 +87,7 @@ Tip: a Gmail/Workspace filter that labels portal alerts keeps your inbox tidy; s
 ## 3. Portal alerts (the main early-warning channel)
 
 **(you)** On each portal, create an account with the mailbox above, draw the search area
-(the search area map is a guide), set rent up to £3,900 pcm, 1+ bedrooms, and
+(the search area map is a guide), set rent up to £4,001 pcm, 1+ bedrooms, and
 choose **instant** email alerts:
 
 - Rightmove (alerts usually within minutes of a listing going live)

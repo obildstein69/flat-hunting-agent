@@ -51,7 +51,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("backup", help="write a compressed copy of the database")
     p.add_argument("--dir", default="data/backups")
     sub.add_parser("stats", help="database and source health summary")
-    sub.add_parser("audit", help="how often each rating fact is found, per source")
+    p = sub.add_parser("audit", help="how often each rating fact is found, per source")
+    p.add_argument("--lookup", default="", help="comma separated portal listing ids to trace")
     args = ap.parse_args(argv)
 
     if args.cmd == "tick":
@@ -178,9 +179,10 @@ def main(argv: list[str] | None = None) -> int:
             old.unlink()
         print(f"wrote {out}")
     elif args.cmd == "audit":
-        from .audit import report
+        from .audit import lookup, report
 
-        print(report(conn))
+        ids = [x.strip() for x in args.lookup.split(",") if x.strip()]
+        print(lookup(conn, ids) if ids else report(conn))
     elif args.cmd == "stats":
         for r in conn.execute("SELECT phase1_verdict, COUNT(*) n FROM properties GROUP BY phase1_verdict"):
             print(f"{r['phase1_verdict']}: {r['n']}")

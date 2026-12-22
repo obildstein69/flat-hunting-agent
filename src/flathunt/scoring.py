@@ -19,7 +19,7 @@ from .db import dumps, utcnow
 from .geo.transport import Transport, TransportCheck
 from .models import ESTIMATED, INFERRED, STATED
 
-RULES_VERSION = "2026-12-02.4"  # re-check flats whose AI check failed on 2 Dec
+RULES_VERSION = "2026-12-22.2"  # rent limit £4,001 excl bills only; share at 5.5 whatever the confidence
 
 # Your split (2026-12-01). "Not for us" feedback adjusts from here.
 DEFAULT_WEIGHTS = {
@@ -75,14 +75,12 @@ CRITERIA_NAMES = {
 # Telegram gets flats rated 5.5/10 or more (user, 6 Dec). When most facts are
 # guessed (Low confidence) the bar is 6.0 so thin listings do not slip through.
 SHARE_MIN = 5.5
-SHARE_LOW_CONFIDENCE_MIN = 6.0
 
 
-def worth_sharing(total: float | None, confidence: str | None) -> bool:
+def worth_sharing(total: float | None, confidence: str | None = None) -> bool:
     if total is None:
         return False
-    if confidence == "Low":
-        return total >= SHARE_LOW_CONFIDENCE_MIN
+    # Same bar whatever the confidence (user, 22 Dec 2026)
     return total >= SHARE_MIN
 
 
@@ -208,9 +206,7 @@ def score_property(
     all_in = (rent + bills["total"]) if rent else None
     if rent is not None and rent > budget["max_rent_pcm"]:
         hard.append(f"rent £{rent:,.0f} pcm over £{budget['max_rent_pcm']:,}")
-    if all_in is not None and all_in > budget["max_all_in_pcm"]:
-        if not hard:
-            hard.append(f"estimated all-in £{all_in:,.0f} pcm over £{budget['max_all_in_pcm']:,}")
+    # No limit on rent + bills (user, 22 Dec 2026): bills are only shown on the card
     if prop["boundary_status"] in ("outside", "edgware_buffer"):
         hard.append("outside search area" if prop["boundary_status"] == "outside" else "within 100 m of Edgware Road")
     min_sqm = criteria["size"]["min_sqm"]
