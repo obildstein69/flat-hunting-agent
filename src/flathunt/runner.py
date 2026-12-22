@@ -68,6 +68,15 @@ def run_source(conn: sqlite3.Connection, settings: Settings, source: dict[str, A
     try:
         collector = build(source)
         if isinstance(collector, ImapAlertCollector):
+            from .collectors.email_alerts import PARSER_VERSION, REREAD_DAYS, rebuild_portal_email_flats
+
+            done = conn.execute("SELECT value FROM meta WHERE key = 'portal_email_parser'").fetchone()
+            if (done["value"] if done else None) != PARSER_VERSION:
+                n = rebuild_portal_email_flats(conn)
+                collector.source = {**collector.source, "since_days": REREAD_DAYS}
+                conn.execute("INSERT INTO meta(key, value) VALUES ('portal_email_parser', ?) "
+                             "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (PARSER_VERSION,))
+                notes.append(f"re-reading portal alert emails from the last {REREAD_DAYS} days ({n} listings reset)")
             # A portal alert that gave no listings is read again next time (its parser may have been fixed)
             collector.processed = {r[0] for r in conn.execute(
                 "SELECT message_id FROM processed_emails WHERE COALESCE(listings_found, 0) > 0 OR sender NOT LIKE '%rightmove%' "

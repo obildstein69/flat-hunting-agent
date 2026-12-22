@@ -478,3 +478,27 @@ def test_audit_funnel(env):
     rescore_changed(conn, crit, Transport(None))
     text = audit.report(conn)
     assert "Live flats inside the area: 2" in text and "shared (above the bar): 1" in text and "ruled out - " in text
+
+
+def test_zoopla_alert_cards_are_kept_apart():
+    from flathunt.collectors.email_alerts import parse_alert_html
+
+    html = (ROOT / "tests" / "fixtures" / "alert_zoopla.html").read_text()
+    got = {c.external_id: (c.rent_pcm, c.bedrooms, c.address) for c in parse_alert_html(html)}
+    assert got["75016989"] == (3683, 1, "St Martins Lane, Covent Garden WC2N")
+    assert got["75016612"] == (3000, 1, "Devonshire Street, Marylebone, London W1W")
+    assert got["75015414"] == (4000, 2, "Beaumont Street, Marylebone, London W1G")
+
+
+def test_rebuild_portal_email_flats(env):
+    from flathunt.collectors.email_alerts import rebuild_portal_email_flats
+
+    conn, crit, b = env
+    c = good_flat(ext="555")
+    c.source_id, c.channel = "zoopla_email", "portal_email"
+    ingest(conn, c, b, crit, IngestStats())
+    ingest(conn, good_flat(), b, crit, IngestStats())
+    rescore_changed(conn, crit, Transport(None))
+    assert rebuild_portal_email_flats(conn) == 1
+    assert conn.execute("SELECT COUNT(*) FROM listings WHERE channel = 'portal_email'").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0] == 1
