@@ -81,7 +81,7 @@ def fill_sizes(conn: sqlite3.Connection, criteria: dict, user_agent: str, limit:
     """Read floor plans of live flats with no size yet, within budget. Returns ids that gained a size."""
     if not available():
         return []
-    max_rent = criteria["budget"]["max_all_in_pcm"]
+    max_rent = criteria["budget"]["max_rent_pcm"]
     rows = conn.execute(
         """SELECT p.id, p.facts FROM properties p
            WHERE p.size_sqm IS NULL AND (p.current_status IS NULL OR p.current_status NOT IN ('let_agreed', 'removed'))

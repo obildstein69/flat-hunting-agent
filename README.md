@@ -25,7 +25,7 @@ sources ─► collectors ─► locate + boundary ─► dedup ─► database 
 | Location | Exact coordinates from the listing, else postcode via postcodes.io, else district only; checked against `config/boundary.geojson` with a 100 m Edgware Road buffer | `geo/` |
 | Deduplication | Same listing id, exact address, lead-photo perceptual hash, 30 m + same beds/size, or same street + beds + rent | `dedup.py` |
 | History | Every price, status and text change kept; price drops, relists and removals become events | `pipeline.py` |
-| Scoring | Hard filters (rent £3,900, all-in £4,200 with estimated bills, 70 sqm, boundary, studios, short lets), then 7 weighted sub-scores and a confidence level; Tube lines lower the score and add a flag, never exclude | `scoring.py`, `geo/transport.py` |
+| Scoring | Hard filters (rent £4,001 excluding bills, 70 sqm, boundary, studios, short lets), then 7 weighted sub-scores and a confidence level; Tube lines lower the score and add a flag, never exclude | `scoring.py`, `geo/transport.py` |
 | Claude (optional) | Haiku fills missing facts from listing text and reads agent replies; Sonnet looks at photos and floor plans of shortlisted flats only | `ai.py`, `enrich.py` |
 | Alerts | Instant for 8.5+, digests at 12:00 and 18:00, price drops and relists for flats you saw or liked, source health | `notify.py` |
 | Telegram | Buttons and commands (`/today`, `/top`, `/shortlist`, `/status`, `/pause`, `/resume`, `/weights`) from your chat or group only | `bot.py`, `telegram.py` |

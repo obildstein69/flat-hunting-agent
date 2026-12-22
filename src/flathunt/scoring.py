@@ -19,7 +19,7 @@ from .db import dumps, utcnow
 from .geo.transport import Transport, TransportCheck
 from .models import ESTIMATED, INFERRED, STATED
 
-RULES_VERSION = "2026-12-02.4"  # re-check flats whose AI check failed on 2 Dec
+RULES_VERSION = "2026-12-22.1"  # rent limit raised to £4,001 excluding bills
 
 # Your split (2026-12-01). "Not for us" feedback adjusts from here.
 DEFAULT_WEIGHTS = {
@@ -208,9 +208,7 @@ def score_property(
     all_in = (rent + bills["total"]) if rent else None
     if rent is not None and rent > budget["max_rent_pcm"]:
         hard.append(f"rent £{rent:,.0f} pcm over £{budget['max_rent_pcm']:,}")
-    if all_in is not None and all_in > budget["max_all_in_pcm"]:
-        if not hard:
-            hard.append(f"estimated all-in £{all_in:,.0f} pcm over £{budget['max_all_in_pcm']:,}")
+    # No limit on rent + bills (user, 22 Dec 2026): bills are only shown on the card
     if prop["boundary_status"] in ("outside", "edgware_buffer"):
         hard.append("outside search area" if prop["boundary_status"] == "outside" else "within 100 m of Edgware Road")
     min_sqm = criteria["size"]["min_sqm"]

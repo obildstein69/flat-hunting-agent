@@ -102,14 +102,17 @@ def test_score_hard_fail_and_tube_flag(env):
     assert s2.sub_scores["quietness"] < 5
 
 
-def test_all_in_bills_cap(env):
+def test_rent_limit_excludes_bills(env):
     conn, crit, b = env
-    # Bloomsbury (Camden council tax), rent just under £3,900 but all-in over £4,200
-    ingest(conn, good_flat(ext="3", lat=51.5190, lng=-0.1290, address="Bedford Square WC1B", rent_pcm=3890, size_sqm=110), b, crit, IngestStats())
-    p = conn.execute("SELECT * FROM properties").fetchone()
-    s = score_property(conn, p, crit, Transport(None))
-    assert s.bills["council"] == "camden"
-    assert s.hard_fail and "all-in" in s.hard_fail[0]
+    # Bloomsbury (Camden council tax): £4,000 rent passes even though bills take it
+    # well over £4,200; £4,050 is over the £4,001 limit
+    ingest(conn, good_flat(ext="3", lat=51.5190, lng=-0.1290, address="Bedford Square WC1B", rent_pcm=4000, size_sqm=110), b, crit, IngestStats())
+    s = score_property(conn, conn.execute("SELECT * FROM properties").fetchone(), crit, Transport(None))
+    assert s.bills["council"] == "camden" and s.all_in_pcm > 4200
+    assert not any("rent" in h or "all-in" in h for h in s.hard_fail)
+    conn.execute("UPDATE properties SET current_rent_pcm = 4050, facts = json_set(facts, '$.rent_pcm', 4050)")
+    s = score_property(conn, conn.execute("SELECT * FROM properties").fetchone(), crit, Transport(None))
+    assert any("over £4,001" in h for h in s.hard_fail)
 
 
 def _first_run_done(conn, source_id="hdwe"):
