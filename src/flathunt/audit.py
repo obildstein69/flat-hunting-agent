@@ -184,3 +184,31 @@ def _diagnose(conn: sqlite3.Connection, days: int = 7) -> list[str]:
         out.append(f"    {r['total']:.1f} {r['confidence']} {r['src']} {r['bedrooms']} bed {r['size_sqm'] or '?'} sqm "
                    f"{r['boundary_status']} - weakest: {weak}")
     return out
+
+
+def lookup(conn: sqlite3.Connection, ids: list[str]) -> str:
+    """Trace listings by portal id: what was read, how it was rated, what was sent."""
+    out = []
+    for lid in ids:
+        rows = conn.execute("SELECT * FROM listings WHERE external_id = ? OR url LIKE ?", (lid, f"%{lid}%")).fetchall()
+        if not rows:
+            out.append(f"{lid}: never seen")
+            continue
+        for l in rows:
+            p = conn.execute("SELECT * FROM properties WHERE id = ?", (l["property_id"],)).fetchone()
+            facts = json.loads(p["facts"] or "{}")
+            out.append(f"{lid}: listing {l['source_id']} first seen {l['first_seen_at']} status {l['status']} rent {l['rent_pcm']} -> flat #{p['id']}")
+            out.append(f"  address {p['address']} | boundary {p['boundary_status']} ({p['location_precision']}) | "
+                       f"beds {p['bedrooms']} size {p['size_sqm']} ({facts.get('size_sqm_evidence')}) floor {p['floor']} | status {p['current_status']}")
+            others = conn.execute("SELECT source_id, external_id FROM listings WHERE property_id = ? AND id != ?", (p["id"], l["id"])).fetchall()
+            if others:
+                out.append("  also listed as: " + ", ".join(f"{o['source_id']} {o['external_id']}" for o in others))
+            for s_ in conn.execute("SELECT total, confidence, flags, created_at FROM scores WHERE property_id = ? ORDER BY id DESC LIMIT 3", (p["id"],)):
+                f = json.loads(s_["flags"] or "{}")
+                out.append(f"  score {s_['total']} {s_['confidence']} at {s_['created_at']} ruled out: {f.get('hard_fail') or 'no'} flags: {f.get('flags')}")
+            for n_ in conn.execute("SELECT kind, score, sent_at FROM notifications WHERE property_id = ?", (p["id"],)):
+                out.append(f"  sent {n_['kind']} {n_['score']} at {n_['sent_at']}")
+            fb = conn.execute("SELECT label, reason FROM feedback WHERE property_id = ?", (p["id"],)).fetchall()
+            if fb:
+                out.append("  feedback: " + ", ".join(f"{r['label']} {r['reason'] or ''}" for r in fb))
+    return "\n".join(out)

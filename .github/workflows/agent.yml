@@ -11,6 +11,9 @@ on:
       mode:
         description: "tick (normal run), selection (re-send the last 24 hours' flats of 5.5/10 or more) or audit (data quality report, sends and saves nothing)"
         default: tick
+      lookup:
+        description: "audit only: comma separated portal listing ids to trace"
+        default: ""
 
 concurrency:
   group: agent
@@ -44,6 +47,7 @@ jobs:
 
       - name: Run agent
         env:
+          LOOKUP: ${{ inputs.lookup }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_ALLOWED_USER_IDS: ${{ secrets.TELEGRAM_ALLOWED_USER_IDS }}
@@ -65,7 +69,7 @@ jobs:
           AI_MONTHLY_CAP_USD: ${{ vars.AI_MONTHLY_CAP_USD || '10' }}
           FLATHUNT_LOG_LEVEL: WARNING   # run logs are public in a public repository: counts only
         run: |
-          if [ "${{ inputs.mode }}" = "audit" ]; then flathunt audit; elif [ "${{ inputs.mode }}" = "selection" ]; then flathunt selection; else flathunt tick --listen 1560; fi
+          if [ "${{ inputs.mode }}" = "audit" ]; then flathunt audit --lookup "$LOOKUP"; elif [ "${{ inputs.mode }}" = "selection" ]; then flathunt selection; else flathunt tick --listen 1560; fi
 
       - name: Save state
         if: always() && inputs.mode != 'audit'
