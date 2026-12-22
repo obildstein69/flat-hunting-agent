@@ -397,8 +397,8 @@ def test_onthemarket_alert_email():
 def test_only_above_six_is_shared():
     assert not scoring.worth_sharing(5.4, "High")
     assert scoring.worth_sharing(5.5, "Medium")
-    assert not scoring.worth_sharing(5.9, "Low")
-    assert scoring.worth_sharing(6.0, "Low")
+    assert scoring.worth_sharing(5.6, "Low")
+    assert not scoring.worth_sharing(5.4, "Low")
     assert not scoring.worth_sharing(None, "High")
 
 

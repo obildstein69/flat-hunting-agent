@@ -19,7 +19,7 @@ from .db import dumps, utcnow
 from .geo.transport import Transport, TransportCheck
 from .models import ESTIMATED, INFERRED, STATED
 
-RULES_VERSION = "2026-12-22.1"  # rent limit raised to £4,001 excluding bills
+RULES_VERSION = "2026-12-22.2"  # rent limit £4,001 excl bills only; share at 5.5 whatever the confidence
 
 # Your split (2026-12-01). "Not for us" feedback adjusts from here.
 DEFAULT_WEIGHTS = {
@@ -75,14 +75,12 @@ CRITERIA_NAMES = {
 # Telegram gets flats rated 5.5/10 or more (user, 6 Dec). When most facts are
 # guessed (Low confidence) the bar is 6.0 so thin listings do not slip through.
 SHARE_MIN = 5.5
-SHARE_LOW_CONFIDENCE_MIN = 6.0
 
 
-def worth_sharing(total: float | None, confidence: str | None) -> bool:
+def worth_sharing(total: float | None, confidence: str | None = None) -> bool:
     if total is None:
         return False
-    if confidence == "Low":
-        return total >= SHARE_LOW_CONFIDENCE_MIN
+    # Same bar whatever the confidence (user, 22 Dec 2026)
     return total >= SHARE_MIN
 
 
